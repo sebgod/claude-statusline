@@ -1,0 +1,613 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+// Claude Code status line (NativeAOT). Two modes:
+//   (default)      read the JSON payload on stdin, print the status line.
+//   --refresh-pr   background mode: run `gh` for the branch's PR + CI rollup and
+//                  write the cache file, then exit (spawned detached by the
+//                  render path so the status line never blocks on the network).
+
+const char ESC = (char)27;   // ANSI/OSC escape
+const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
+const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
+
+if (args.Length >= 4 && args[0] == "--refresh-pr")
+{
+    return await RefreshPr(repoDir: args[1], branch: args[2], cache: args[3]);
+}
+
+// ---------------- render mode ----------------
+
+string raw;
+using (var stdin = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+{
+    raw = stdin.ReadToEnd();
+}
+if (string.IsNullOrWhiteSpace(raw)) { return 0; }
+
+JsonDocument doc;
+try { doc = JsonDocument.Parse(raw); }
+catch { return 0; }
+
+using (doc)
+{
+    var root = doc.RootElement;
+    long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var segments = new List<string>();
+
+    // --- cwd: "parent/base" (cyan), wrapped in an OSC 8 file:// link so clicking
+    //     it opens the folder in Explorer. ---
+    string cwd = Str(root, "workspace", "current_dir") ?? Directory.GetCurrentDirectory();
+    if (cwd.Length > 0)
+    {
+        string trimmed = cwd.TrimEnd('/', '\\');
+        string baseName = Path.GetFileName(trimmed);
+        string parentName = Path.GetFileName(Path.GetDirectoryName(trimmed) ?? "");
+        string rel = parentName.Length > 0 ? $"{parentName}/{baseName}" : baseName;
+        string colored = Color("36", rel);
+        if (TryFolderUri(cwd, out string uri)) { colored = Osc8(uri, colored); }
+        segments.Add(colored);
+    }
+
+    // --- git branch + posh-git-style dirty counts ---
+    // ONE `git status --porcelain=v2 --branch` call yields the branch name,
+    // ahead/behind, and every file's staged/unstaged state together — far fewer
+    // process spawns than separate branch/rev-list/status calls (git spawns are
+    // the status line's dominant cost). A null result means "not a git repo".
+    string? branch = null;
+    string? originUrl = null;
+    string branchSeg = "";
+    string? statusV2 = cwd.Length > 0 ? Git(cwd, "status", "--porcelain=v2", "--branch") : null;
+    if (statusV2 is not null)
+    {
+        int ahead = 0, behind = 0;
+        // ia/im/id = staged add/modify/delete, wm/wd = unstaged modify/delete,
+        // ut = untracked, cf = conflicted (unmerged).
+        int ia = 0, im = 0, id = 0, wm = 0, wd = 0, ut = 0, cf = 0;
+        foreach (var line in statusV2.Split('\n'))
+        {
+            if (line.StartsWith("# branch.head "))
+            {
+                string h = line["# branch.head ".Length..].Trim();
+                if (h.Length > 0 && h != "(detached)") { branch = h; }
+            }
+            else if (line.StartsWith("# branch.ab "))
+            {
+                foreach (var tok in line["# branch.ab ".Length..].Split(' '))
+                {
+                    if (tok.StartsWith('+')) { ahead = AsInt(tok[1..]); }
+                    else if (tok.StartsWith('-')) { behind = AsInt(tok[1..]); }
+                }
+            }
+            else if (line.Length >= 4 && (line[0] == '1' || line[0] == '2'))
+            {
+                char x = line[2], y = line[3];   // "1 XY …" — X staged, Y unstaged ('.' = unchanged)
+                if (x == 'A' || x == 'C') { ia++; }
+                else if (x == 'M' || x == 'R') { im++; }
+                else if (x == 'D') { id++; }
+                if (y == 'M' || y == 'A') { wm++; }
+                else if (y == 'D') { wd++; }
+            }
+            else if (line.Length > 0 && line[0] == 'u') { cf++; }
+            else if (line.Length > 0 && line[0] == '?') { ut++; }
+        }
+
+        if (branch is not null)
+        {
+            var suffix = new StringBuilder();
+            if (ahead > 0) { suffix.Append($" ↑{ahead}"); }
+            if (behind > 0) { suffix.Append($" ↓{behind}"); }
+
+            string staged = "";
+            if (ia > 0) { staged += $"+{ia}"; }
+            if (im > 0) { staged += $"~{im}"; }
+            if (id > 0) { staged += $"-{id}"; }
+            if (staged.Length > 0) { suffix.Append(' ').Append(Color("32", $"●{staged}")); }
+
+            string work = "";
+            if (wm > 0) { work += $"~{wm}"; }
+            if (wd > 0) { work += $"-{wd}"; }
+            if (ut > 0) { work += $"?{ut}"; }
+            if (work.Length > 0) { suffix.Append(' ').Append(Color("33", work)); }
+
+            if (cf > 0) { suffix.Append(' ').Append(Color("31", $"!{cf}")); }
+
+            bool dirty = (ia + im + id + wm + wd + ut + cf) > 0;
+            string col = (ahead > 0 && behind > 0) ? "31" : dirty ? "33" : "32";
+            // Repo origin → GitHub web base, used for the branch-name link and the
+            // PR cache key (also the "has a remote" check). Replaces a separate
+            // rev-parse --show-toplevel, so this adds no extra git spawn. The branch
+            // NAME links to the GitHub branch page; the ahead/behind + dirty suffix
+            // stays outside the link.
+            originUrl = NullIfEmpty(Git(cwd, "config", "--get", "remote.origin.url"));
+            string? ghBase = GitHubBase(originUrl);
+            string branchText = Color(col, branch);
+            if (ghBase is not null) { branchText = Osc8($"{ghBase}/tree/{branch}", branchText); }
+            branchSeg = branchText + suffix.ToString();
+        }
+    }
+    if (branchSeg.Length > 0) { segments.Add(branchSeg); }
+
+    // --- GitHub PR for this branch (cached; refreshed in the background) ---
+    // #<number> as an OSC 8 link to the PR, coloured by the CI rollup
+    // (green=pass, yellow=pending, red=fail, grey=no checks).
+    if (originUrl is not null && branch is not null)
+    {
+        // PR lookup is network-bound (~1-2s round-trip to api.github.com, variable),
+        // so it NEVER blocks the render: show whatever's cached now and refresh in the
+        // background when the entry is missing/stale. The number appears one repaint
+        // after a branch is first seen — acceptable, since a synchronous fetch would
+        // stall the prompt by that whole ~1-2s on every newly-seen branch.
+        string cache = CachePath(originUrl);
+        var cached = ReadCache(cache);
+        bool needRefresh = cached is null || cached.Value.branch != branch
+            || (now - cached.Value.ts) >= PrTtlSeconds;
+        long lastSpawn = FileMtimeUnix(cache + ".at");
+        if (needRefresh && (now - lastSpawn) >= PrSpawnGuard)
+        {
+            try { File.WriteAllText(cache + ".at", ""); } catch { }
+            SpawnRefresh(cwd, branch, cache);
+        }
+        if (cached is { } c && c.branch == branch && c.number is long num)
+        {
+            string col = c.state switch { "pass" => "32", "pending" => "33", "fail" => "31", _ => "90" };
+            string txt = Color(col, $"#{num}");
+            if (c.url is not null) { txt = Osc8(c.url, txt); }
+            segments.Add(txt);
+        }
+    }
+
+    // --- model (magenta), with the current /effort level in parens when the model
+    //     reports one, e.g. "Opus 4.8 (xhigh)". ---
+    string? model = Str(root, "model", "display_name") ?? Str(root, "model", "id");
+    if (!string.IsNullOrEmpty(model))
+    {
+        string? eff = Str(root, "effort", "level");
+        segments.Add(Color("35", eff is not null ? $"{model} ({eff})" : model));
+    }
+
+    // --- context window usage: absolute "used/size" (e.g. Ctx:163k/1M), coloured by
+    //     the absolute token count rather than the percentage — yellow past 200k, red
+    //     past 600k (= 60% of a 1M window). Those are the zones where output quality
+    //     degrades regardless of the nominal window size, so a raw % against a 1M
+    //     window understates the risk. Falls back to the old "%" form when the payload
+    //     doesn't carry the absolute fields (older Claude Code). ---
+    long? cwUsed = NumL(root, "context_window", "total_input_tokens");
+    long? cwSize = NumL(root, "context_window", "context_window_size");
+    if (cwUsed is long used && cwSize is long size && used > 0 && size > 0)
+    {
+        string col = used >= 600_000 ? "31" : used >= 200_000 ? "33" : "32";
+        segments.Add(Color(col, $"Ctx:{HumanTokens(used)}/{HumanTokens(size)}"));
+    }
+    else if (Num(root, "context_window", "used_percentage") is double pct)
+    {
+        int p = (int)Math.Round(pct);
+        string col = p >= 80 ? "31" : p >= 50 ? "33" : "32";
+        segments.Add(Color(col, $"Ctx:{p}%"));
+    }
+
+    // --- Peak/off-peak indicator with countdown ---
+    // Peak = weekdays 13:00-19:00 UTC. During peak, 5h limits deplete faster;
+    // the countdown shows time until the state flips.
+    segments.Add(PeakSegment(now));
+
+    // --- 5h + 7d rate windows with projection ---
+    string rate = RateSegments(root, now);
+    if (rate.Length > 0) { segments.Add(rate); }
+
+    // --- $ spend (cyan) — only meaningful on pay-as-you-go (API) sessions. On a
+    //     Claude.ai subscription (Pro/Max/Team) the estimate isn't real billing, and
+    //     `rate_limits` is present in exactly that case — so its ABSENCE is the
+    //     "show the dollar" signal. (No plan name is surfaced; the 5h/7d windows above
+    //     already stand in for the subscription budget.) ---
+    bool subscriber = root.TryGetProperty("rate_limits", out var rlObj) && rlObj.ValueKind == JsonValueKind.Object;
+    if (!subscriber && Num(root, "cost", "total_cost_usd") is double usd && usd > 0)
+    {
+        segments.Add(Color("36", $"${usd:0.00}"));
+    }
+
+    // --- code churn this session: +added/-removed (green/red). ---
+    long la = (long)(Num(root, "cost", "total_lines_added") ?? 0);
+    long lr = (long)(Num(root, "cost", "total_lines_removed") ?? 0);
+    if (la > 0 || lr > 0)
+    {
+        segments.Add($"{Color("32", $"+{la}")}/{Color("31", $"-{lr}")}");
+    }
+
+    string result = string.Join(" | ", segments);
+    var bytes = Encoding.UTF8.GetBytes(result);
+    using var so = Console.OpenStandardOutput();
+    so.Write(bytes, 0, bytes.Length);
+}
+return 0;
+
+// ===================== helpers =====================
+
+/// <summary>Wrap text in an ANSI SGR colour then reset.</summary>
+static string Color(string code, string text) => $"{ESC}[{code}m{text}{ESC}[0m";
+
+/// <summary>OSC 8 hyperlink: ESC ]8;;URL ST  text  ESC ]8;; ST  (ST = ESC \).</summary>
+static string Osc8(string url, string text) => $"{ESC}]8;;{url}{ESC}\\{text}{ESC}]8;;{ESC}\\";
+
+/// <summary>A <c>file://</c> URI for a directory path (so an OSC 8 link opens it in Explorer);
+/// false if the path can't be represented as one.</summary>
+static bool TryFolderUri(string path, out string uri)
+{
+    uri = "";
+    try { uri = new Uri(path).AbsoluteUri; return true; }
+    catch { return false; }
+}
+
+/// <summary>Read a nested string property (<c>a.b</c>) from the payload, or null.</summary>
+static string? Str(JsonElement root, string a, string b)
+    => root.TryGetProperty(a, out var o) && o.ValueKind == JsonValueKind.Object
+       && o.TryGetProperty(b, out var v) && v.ValueKind == JsonValueKind.String
+        ? v.GetString() : null;
+
+/// <summary>Read a nested numeric property (<c>a.b</c>) from the payload, or null.</summary>
+static double? Num(JsonElement root, string a, string b)
+    => root.TryGetProperty(a, out var o) && o.ValueKind == JsonValueKind.Object
+       && o.TryGetProperty(b, out var v) && v.ValueKind == JsonValueKind.Number
+        ? v.GetDouble() : null;
+
+/// <summary>Read a nested numeric property (<c>a.b</c>) as a long, or null.</summary>
+static long? NumL(JsonElement root, string a, string b) => Num(root, a, b) is double d ? (long)d : null;
+
+/// <summary>Compact token count: 162589 → "163k", 1000000 → "1M", 1250000 → "1.2M".</summary>
+static string HumanTokens(long n)
+    => n >= 1_000_000
+        ? (n % 1_000_000 == 0 ? $"{n / 1_000_000}M" : $"{n / 1_000_000.0:0.0}M")
+        : $"{(long)Math.Round(n / 1000.0)}k";
+
+/// <summary>Read a Unix-seconds timestamp nested under <c>rate_limits.window.resets_at</c>
+/// (numeric today; also tolerate an ISO-8601 string), or null.</summary>
+static long? ResetAt(JsonElement root, string window)
+{
+    if (!root.TryGetProperty("rate_limits", out var rl) || rl.ValueKind != JsonValueKind.Object) { return null; }
+    if (!rl.TryGetProperty(window, out var w) || w.ValueKind != JsonValueKind.Object) { return null; }
+    if (!w.TryGetProperty("resets_at", out var v)) { return null; }
+    if (v.ValueKind == JsonValueKind.Number) { return v.GetInt64(); }
+    if (v.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(v.GetString(), out var dto)) { return dto.ToUnixTimeSeconds(); }
+    return null;
+}
+
+/// <summary>Read the used-percentage of a rate-limit window, or null.</summary>
+static double? UsedPct(JsonElement root, string window)
+{
+    if (!root.TryGetProperty("rate_limits", out var rl) || rl.ValueKind != JsonValueKind.Object) { return null; }
+    if (!rl.TryGetProperty(window, out var w) || w.ValueKind != JsonValueKind.Object) { return null; }
+    return w.TryGetProperty("used_percentage", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+}
+
+static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+
+/// <summary>Parse an int defensively (git counts) — 0 on empty/non-numeric.</summary>
+static int AsInt(string? s) => int.TryParse(s, out var n) ? n : 0;
+
+/// <summary>Format a Unix timestamp as a LOCAL-time string (matches the bash <c>date -d @ts</c>).</summary>
+static string FmtTime(long ts, string fmt)
+    => DateTimeOffset.FromUnixTimeSeconds(ts).ToLocalTime().ToString(fmt, CultureInfo.InvariantCulture);
+
+/// <summary>Run <c>git --no-optional-locks -C cwd ...</c>; stdout trimmed, or null on failure.</summary>
+static string? Git(string cwd, params string[] gitArgs)
+{
+    try
+    {
+        var psi = new ProcessStartInfo("git")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("--no-optional-locks");
+        psi.ArgumentList.Add("-C");
+        psi.ArgumentList.Add(cwd);
+        foreach (var a in gitArgs) { psi.ArgumentList.Add(a); }
+        using var p = Process.Start(psi);
+        if (p is null) { return null; }
+        string outp = p.StandardOutput.ReadToEnd();
+        p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        return p.ExitCode == 0 ? outp.TrimEnd('\r', '\n') : null;
+    }
+    catch { return null; }
+}
+
+/// <summary>The peak/off-peak segment with a countdown to the next state flip.</summary>
+static string PeakSegment(long now)
+{
+    var utc = DateTime.UtcNow;
+    var t13dt = new DateTime(utc.Year, utc.Month, utc.Day, 13, 0, 0, DateTimeKind.Utc);
+    var t19dt = new DateTime(utc.Year, utc.Month, utc.Day, 19, 0, 0, DateTimeKind.Utc);
+    long t13 = new DateTimeOffset(t13dt).ToUnixTimeSeconds();
+    long t19 = new DateTimeOffset(t19dt).ToUnixTimeSeconds();
+
+    int dow = (int)utc.DayOfWeek;          // Sun=0..Sat=6
+    if (dow == 0) { dow = 7; }             // → Mon=1..Sun=7
+    bool weekday = dow is >= 1 and <= 5;
+    bool pkIn = weekday && now >= t13 && now < t19;
+
+    long pkSecs;
+    if (pkIn) { pkSecs = t19 - now; }
+    else
+    {
+        long pkNext;
+        if (weekday && now < t13) { pkNext = t13; }
+        else
+        {
+            int add = dow switch { 5 => 3, 6 => 2, 7 => 1, _ => 1 };  // Fri/Sat/Sun→Mon, else tomorrow
+            pkNext = new DateTimeOffset(t13dt.AddDays(add)).ToUnixTimeSeconds();
+        }
+        pkSecs = pkNext - now;
+    }
+
+    string cd = pkSecs < 3600 ? $"{pkSecs / 60}m"
+        : pkSecs < 86400 ? $"{pkSecs / 3600}h{(pkSecs % 3600) / 60}m"
+        : $"{pkSecs / 86400}d{(pkSecs % 86400) / 3600}h";
+    return pkIn ? Color("31", $"Peak {cd}") : Color("32", $"Off-pk {cd}");
+}
+
+/// <summary>The "5h" and "7d" rate-limit segments (with a linear exhaustion projection),
+/// joined by " | " — empty if the payload carries no rate-limit data.</summary>
+static string RateSegments(JsonElement root, long now)
+{
+    string rate = "";
+
+    if (UsedPct(root, "five_hour") is double fiveWp)
+    {
+        int fiveW = (int)Math.Round(fiveWp);
+        long? rst = ResetAt(root, "five_hour");
+        string proj = "";
+        bool runsOut = false;
+        if (rst is long r5 && fiveW >= 10)
+        {
+            long start = r5 - 5 * 3600;
+            long elapsed = now - start;
+            if (elapsed > 0)
+            {
+                double rate1 = fiveWp / elapsed;
+                if (rate1 > 0)
+                {
+                    long exhaust = now + (long)Math.Round((100 - fiveWp) / rate1);
+                    string ft = FmtTime(exhaust, "HH:mm");
+                    runsOut = exhaust <= r5;
+                    proj = Color(runsOut ? "31" : "32", $"~{ft}");
+                }
+            }
+        }
+        string col = runsOut || fiveW >= 80 ? "31" : fiveW >= 50 ? "33" : "32";
+        string part = Color(col, $"5h:{fiveW}%");
+        if (rst is long r5b) { part += " rst:" + FmtTime(r5b, "HH:mm"); }
+        if (proj.Length > 0) { part += " " + proj; }
+        rate = part;
+    }
+
+    if (UsedPct(root, "seven_day") is double weekWp)
+    {
+        int weekW = (int)Math.Round(weekWp);
+        long? rst = ResetAt(root, "seven_day");
+        string proj = "";
+        bool runsOut = false;
+        if (rst is long rw && weekW >= 10)
+        {
+            long start = rw - 7L * 24 * 3600;
+            long elapsed = now - start;
+            long eff = elapsed >= 86400 ? (elapsed / 86400) * 86400
+                : elapsed >= 10800 ? (elapsed / 3600) * 3600 : 0;
+            if (eff > 0)
+            {
+                double rate7 = weekWp / eff;
+                if (rate7 > 0)
+                {
+                    long exhaust = now + (long)Math.Round((100 - weekWp) / rate7);
+                    string pt = FmtTime(exhaust, "ddd HH:mm");
+                    runsOut = exhaust <= rw;
+                    proj = Color(runsOut ? "31" : "32", $"~{pt}");
+                }
+            }
+        }
+        string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 ? "33" : "32";
+        string part = Color(col, $"7d:{weekW}%");
+        if (rst is long rwb) { part += " rst:" + FmtTime(rwb, "ddd HH:mm"); }
+        if (proj.Length > 0) { part += " " + proj; }
+        rate = rate.Length > 0 ? $"{rate} | {part}" : part;
+    }
+
+    return rate;
+}
+
+/// <summary>Per-repo PR cache path (keyed by a short hash of the repo identity — the
+/// remote origin URL).</summary>
+static string CachePath(string repoKey)
+{
+    string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(repoKey)))[..12];
+    return Path.Combine(Path.GetTempPath(), $"claude-sl-pr-{hash}.json");
+}
+
+/// <summary>Map a git remote URL to its GitHub web base (<c>https://github.com/owner/repo</c>),
+/// or null for a non-GitHub or unparseable remote. Handles the https, <c>git@</c> scp-like,
+/// and <c>ssh://</c> forms and strips a trailing <c>.git</c>.</summary>
+static string? GitHubBase(string? remote)
+{
+    if (string.IsNullOrEmpty(remote)) { return null; }
+    string s = remote.Trim();
+    string? path = null;
+    foreach (var prefix in new[] { "git@github.com:", "https://github.com/", "ssh://git@github.com/" })
+    {
+        if (s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { path = s[prefix.Length..]; break; }
+    }
+    if (path is null) { return null; }
+    if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) { path = path[..^4]; }
+    path = path.TrimEnd('/');
+    return path.Length > 0 ? $"https://github.com/{path}" : null;
+}
+
+/// <summary>Read the compact PR cache, or null if absent/unreadable.</summary>
+static (string branch, long? number, string? url, string state, long ts)? ReadCache(string path)
+{
+    try
+    {
+        if (!File.Exists(path)) { return null; }
+        using var d = JsonDocument.Parse(File.ReadAllText(path));
+        var r = d.RootElement;
+        string branch = r.TryGetProperty("branch", out var b) ? b.GetString() ?? "" : "";
+        long? number = r.TryGetProperty("number", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt64() : null;
+        string? url = r.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
+        string state = r.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() ?? "none" : "none";
+        long ts = r.TryGetProperty("ts", out var t) && t.ValueKind == JsonValueKind.Number ? t.GetInt64() : 0;
+        return (branch, number, url, state, ts);
+    }
+    catch { return null; }
+}
+
+/// <summary>A file's last-write time as Unix seconds, or 0 if it doesn't exist.</summary>
+static long FileMtimeUnix(string path)
+{
+    try { return File.Exists(path) ? new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero).ToUnixTimeSeconds() : 0; }
+    catch { return 0; }
+}
+
+/// <summary>Spawn this exe detached in --refresh-pr mode (no window, non-blocking).</summary>
+static void SpawnRefresh(string repoDir, string branch, string cache)
+{
+    try
+    {
+        string? exe = Environment.ProcessPath;
+        if (exe is null) { return; }
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            WorkingDirectory = repoDir,
+        };
+        psi.ArgumentList.Add("--refresh-pr");
+        psi.ArgumentList.Add(repoDir);
+        psi.ArgumentList.Add(branch);
+        psi.ArgumentList.Add(cache);
+        Process.Start(psi);
+    }
+    catch { }
+}
+
+/// <summary>Background mode: query <c>gh</c> for the branch's PR + CI rollup and write the cache.</summary>
+static async Task<int> RefreshPr(string repoDir, string branch, string cache, int timeoutMs = 0)
+{
+    long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    long? number = null;
+    string? url = null;
+    string state = "none";
+    try
+    {
+        var psi = new ProcessStartInfo("gh")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = repoDir,
+        };
+        foreach (var a in new[] { "pr", "view", branch, "--json", "number,url,state,statusCheckRollup" })
+        {
+            psi.ArgumentList.Add(a);
+        }
+        using var p = Process.Start(psi);
+        if (p is not null)
+        {
+            // Read the pipes and await exit without blocking a thread. timeoutMs <= 0
+            // waits indefinitely (the detached --refresh-pr path); a positive timeout
+            // cancels the wait and kills gh so a slow/hung call can't hold up the inline
+            // cold-cache fetch beyond ~timeoutMs.
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            bool completed = true;
+            try
+            {
+                if (timeoutMs > 0)
+                {
+                    using var cts = new CancellationTokenSource(timeoutMs);
+                    await p.WaitForExitAsync(cts.Token);
+                }
+                else
+                {
+                    await p.WaitForExitAsync();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                completed = false;
+                try { p.Kill(true); } catch { }
+            }
+            string outp = await outTask;
+            await errTask;
+            if (completed && p.ExitCode == 0 && outp.Length > 0)
+            {
+                using var d = JsonDocument.Parse(outp);
+                var r = d.RootElement;
+                if (r.TryGetProperty("number", out var n) && n.ValueKind == JsonValueKind.Number)
+                {
+                    number = n.GetInt64();
+                    url = r.TryGetProperty("url", out var u) ? u.GetString() : null;
+                    state = Rollup(r);
+                }
+            }
+        }
+    }
+    catch { }
+
+    try
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            w.WriteString("branch", branch);
+            if (number is long num) { w.WriteNumber("number", num); } else { w.WriteNull("number"); }
+            if (url is not null) { w.WriteString("url", url); }
+            w.WriteString("state", state);
+            w.WriteNumber("ts", ts);
+            w.WriteEndObject();
+        }
+        string tmp = $"{cache}.{Environment.ProcessId}.tmp";
+        File.WriteAllBytes(tmp, ms.ToArray());
+        File.Move(tmp, cache, overwrite: true);
+    }
+    catch { }
+    return 0;
+}
+
+/// <summary>Reduce a <c>gh</c> statusCheckRollup to pass / pending / fail / none.</summary>
+static string Rollup(JsonElement r)
+{
+    if (!r.TryGetProperty("statusCheckRollup", out var arr) || arr.ValueKind != JsonValueKind.Array) { return "none"; }
+    int fail = 0, pending = 0, count = 0;
+    foreach (var c in arr.EnumerateArray())
+    {
+        count++;
+        string typ = c.TryGetProperty("__typename", out var t) ? t.GetString() ?? "" : "";
+        if (typ == "CheckRun")
+        {
+            string status = c.TryGetProperty("status", out var s) ? s.GetString() ?? "" : "";
+            if (status != "COMPLETED") { pending++; }
+            else
+            {
+                string concl = c.TryGetProperty("conclusion", out var cc) ? cc.GetString() ?? "" : "";
+                if (concl is "FAILURE" or "TIMED_OUT" or "STARTUP_FAILURE" or "ACTION_REQUIRED" or "CANCELLED") { fail++; }
+            }
+        }
+        else
+        {
+            string st = c.TryGetProperty("state", out var s2) ? s2.GetString() ?? "" : "";
+            if (st is "FAILURE" or "ERROR") { fail++; }
+            else if (st is "PENDING" or "EXPECTED") { pending++; }
+        }
+    }
+    if (count == 0) { return "none"; }
+    if (fail > 0) { return "fail"; }
+    if (pending > 0) { return "pending"; }
+    return "pass";
+}
