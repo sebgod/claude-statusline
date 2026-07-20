@@ -351,7 +351,88 @@ static string PeakSegment(long now)
     return pkIn ? Color("31", $"Peak {cd}") : Color("32", $"Off-pk {cd}");
 }
 
-/// <summary>The "5h" and "7d" rate-limit segments (with a linear exhaustion projection),
+// ---- Off-hours-aware exhaustion projection ----
+// The naive projection assumed a constant 24/7 burn. In reality tokens are only spent during the working
+// day (07:30-21:00 local); outside it ("off hours", 21:00-07:30) no usage is expected. So the burn rate
+// is measured over the WORKING seconds elapsed so far, and the forward walk consumes only working
+// seconds — skipping the nightly off hours. (Weekends are still counted as working days for now.)
+
+// Local hour-of-day (fractional) for a Unix timestamp — the projection lives in the user's local day.
+static double LocalHour(long ts)
+{
+    var lt = DateTimeOffset.FromUnixTimeSeconds(ts).ToLocalTime();
+    return lt.Hour + lt.Minute / 60.0 + lt.Second / 3600.0;
+}
+
+// Off hours = 21:00-07:30 local, when no token usage is expected; the rest is the working window.
+static bool IsOffHours(long ts) { double h = LocalHour(ts); return h >= 21.0 || h < 7.5; }
+
+// Unix time of <hour>:<minute> local on the same local day as ts.
+static long LocalTimeOnDay(long ts, int hour, int minute)
+{
+    var lt = DateTimeOffset.FromUnixTimeSeconds(ts).ToLocalTime();
+    return new DateTimeOffset(new DateTime(lt.Year, lt.Month, lt.Day, hour, minute, 0, DateTimeKind.Local)).ToUnixTimeSeconds();
+}
+
+// 21:00 local on ts's day — the end of the working window ts sits in.
+static long WorkEndTs(long ts) => LocalTimeOnDay(ts, 21, 0);
+
+// The next 07:30 local strictly after ts (start of the next working day).
+static long NextWorkStartTs(long ts)
+{
+    long today = LocalTimeOnDay(ts, 7, 30);
+    if (today > ts) { return today; }
+    var next = DateTimeOffset.FromUnixTimeSeconds(ts).ToLocalTime().AddDays(1);
+    return new DateTimeOffset(new DateTime(next.Year, next.Month, next.Day, 7, 30, 0, DateTimeKind.Local)).ToUnixTimeSeconds();
+}
+
+/// <summary>Working-hours seconds within [from, to] (nightly off hours subtracted).</summary>
+static long WorkSecondsBetween(long from, long to)
+{
+    long total = 0, t = from;
+    while (t < to)
+    {
+        if (IsOffHours(t)) { t = Math.Min(NextWorkStartTs(t), to); }
+        else
+        {
+            long end = Math.Min(WorkEndTs(t), to);
+            total += end - t;
+            t = end;
+        }
+    }
+    return total;
+}
+
+/// <summary>Walk <paramref name="need"/> working-hours seconds forward from <paramref name="from"/>,
+/// skipping off hours; bounded by <paramref name="capTs"/> so a tiny burn rate can't loop unbounded.</summary>
+static long AddWorkSeconds(long from, double need, long capTs)
+{
+    long t = from;
+    while (need > 0 && t < capTs)
+    {
+        if (IsOffHours(t)) { t = NextWorkStartTs(t); continue; }
+        long chunkEnd = WorkEndTs(t);
+        long chunk = chunkEnd - t;
+        if (chunk >= need) { return t + (long)Math.Round(need); }
+        need -= chunk;
+        t = chunkEnd;
+    }
+    return Math.Min(t, capTs);
+}
+
+/// <summary>Off-hours-aware exhaustion time: burn rate measured over working seconds elapsed since
+/// <paramref name="start"/>, then projected forward over working seconds only. Returns 0 when no working
+/// time has elapsed yet, so the caller shows no projection.</summary>
+static long ProjectExhaustWorkHours(long start, long now, double usedPct, long capTs)
+{
+    long onElapsed = WorkSecondsBetween(start, now);
+    if (onElapsed <= 0 || usedPct <= 0) { return 0; }
+    double rate = usedPct / onElapsed;          // % per working second
+    double need = (100 - usedPct) / rate;       // working seconds to spend the rest
+    return AddWorkSeconds(now, need, capTs);
+}
+
+/// <summary>The "5h" and "7d" rate-limit segments (with an off-hours-aware exhaustion projection),
 /// joined by " | " — empty if the payload carries no rate-limit data.</summary>
 static string RateSegments(JsonElement root, long now)
 {
@@ -365,18 +446,12 @@ static string RateSegments(JsonElement root, long now)
         bool runsOut = false;
         if (rst is long r5 && fiveW >= 10)
         {
-            long start = r5 - 5 * 3600;
-            long elapsed = now - start;
-            if (elapsed > 0)
+            long exhaust = ProjectExhaustWorkHours(r5 - 5 * 3600, now, fiveWp, now + 7L * 86400);
+            if (exhaust > now)
             {
-                double rate1 = fiveWp / elapsed;
-                if (rate1 > 0)
-                {
-                    long exhaust = now + (long)Math.Round((100 - fiveWp) / rate1);
-                    string ft = FmtTime(exhaust, "HH:mm");
-                    runsOut = exhaust <= r5;
-                    proj = Color(runsOut ? "31" : "32", $"~{ft}");
-                }
+                string ft = FmtTime(exhaust, "HH:mm");
+                runsOut = exhaust <= r5;
+                proj = Color(runsOut ? "31" : "32", $"~{ft}");
             }
         }
         string col = runsOut || fiveW >= 80 ? "31" : fiveW >= 50 ? "33" : "32";
@@ -394,20 +469,12 @@ static string RateSegments(JsonElement root, long now)
         bool runsOut = false;
         if (rst is long rw && weekW >= 10)
         {
-            long start = rw - 7L * 24 * 3600;
-            long elapsed = now - start;
-            long eff = elapsed >= 86400 ? (elapsed / 86400) * 86400
-                : elapsed >= 10800 ? (elapsed / 3600) * 3600 : 0;
-            if (eff > 0)
+            long exhaust = ProjectExhaustWorkHours(rw - 7L * 24 * 3600, now, weekWp, now + 30L * 86400);
+            if (exhaust > now)
             {
-                double rate7 = weekWp / eff;
-                if (rate7 > 0)
-                {
-                    long exhaust = now + (long)Math.Round((100 - weekWp) / rate7);
-                    string pt = FmtTime(exhaust, "ddd HH:mm");
-                    runsOut = exhaust <= rw;
-                    proj = Color(runsOut ? "31" : "32", $"~{pt}");
-                }
+                string pt = FmtTime(exhaust, "ddd HH:mm");
+                runsOut = exhaust <= rw;
+                proj = Color(runsOut ? "31" : "32", $"~{pt}");
             }
         }
         string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 ? "33" : "32";
