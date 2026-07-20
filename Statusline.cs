@@ -351,11 +351,15 @@ static string PeakSegment(long now)
     return pkIn ? Color("31", $"Peak {cd}") : Color("32", $"Off-pk {cd}");
 }
 
-// ---- Off-hours-aware exhaustion projection ----
+// ---- Off-hours-aware exhaustion projection (7d window only) ----
 // The naive projection assumed a constant 24/7 burn. In reality tokens are only spent during the working
 // day (07:30-21:00 local); outside it ("off hours", 21:00-07:30) no usage is expected. So the burn rate
 // is measured over the WORKING seconds elapsed so far, and the forward walk consumes only working
 // seconds — skipping the nightly off hours. (Weekends are still counted as working days for now.)
+//
+// This ONLY makes sense for the multi-day 7d window. The short 5h window resets within a day (often the
+// same evening), so skipping the overnight gap projects exhaustion PAST the reset — a nonsensical "you
+// won't run out" reading. The 5h window uses the plain wall-clock projection below instead.
 
 // Local hour-of-day (fractional) for a Unix timestamp — the projection lives in the user's local day.
 static double LocalHour(long ts)
@@ -432,6 +436,19 @@ static long ProjectExhaustWorkHours(long start, long now, double usedPct, long c
     return AddWorkSeconds(now, need, capTs);
 }
 
+/// <summary>Naive constant-rate (24/7 wall-clock) exhaustion time: burn rate measured over the wall-clock
+/// seconds elapsed since <paramref name="start"/>, projected forward at the same rate — no off-hours
+/// skipping. This is the right model for the short 5h window, which resets within a day. Returns 0 when no
+/// time has elapsed or nothing has been used, so the caller shows no projection.</summary>
+static long ProjectExhaustLinear(long start, long now, double usedPct)
+{
+    long elapsed = now - start;
+    if (elapsed <= 0 || usedPct <= 0) { return 0; }
+    double rate = usedPct / elapsed;            // % per wall-clock second
+    double need = (100 - usedPct) / rate;       // wall-clock seconds to spend the rest
+    return now + (long)Math.Round(need);
+}
+
 /// <summary>The "5h" and "7d" rate-limit segments (with an off-hours-aware exhaustion projection),
 /// joined by " | " — empty if the payload carries no rate-limit data.</summary>
 static string RateSegments(JsonElement root, long now)
@@ -446,7 +463,7 @@ static string RateSegments(JsonElement root, long now)
         bool runsOut = false;
         if (rst is long r5 && fiveW >= 10)
         {
-            long exhaust = ProjectExhaustWorkHours(r5 - 5 * 3600, now, fiveWp, now + 7L * 86400);
+            long exhaust = ProjectExhaustLinear(r5 - 5 * 3600, now, fiveWp);
             if (exhaust > now)
             {
                 string ft = FmtTime(exhaust, "HH:mm");
