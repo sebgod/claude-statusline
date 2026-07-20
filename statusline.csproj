@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Claude Code status line, as a NativeAOT console exe. Replaces the PowerShell
+    port (statusline-command.ps1): pwsh 7 cold-start was ~2.7s/refresh; an AOT
+    native exe starts in tens of ms. Same segments, same ANSI scheme, plus the
+    cwd segment is now an OSC 8 file:// hyperlink (click → open the folder in
+    Explorer). Reads the Claude Code JSON on stdin; shells out to git/gh only.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>statusline</AssemblyName>
+    <RuntimeIdentifier>win-arm64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <!-- Smaller/faster native image; the date formatting we use is invariant-safe. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StackTraceSupport>false</StackTraceSupport>
+    <OptimizationPreference>Speed</OptimizationPreference>
+  </PropertyGroup>
+
+</Project>
