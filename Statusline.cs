@@ -9,6 +9,22 @@ using System.Text.Json;
 //   --refresh-pr   background mode: run `gh` for the branch's PR + CI rollup and
 //                  write the cache file, then exit (spawned detached by the
 //                  render path so the status line never blocks on the network).
+//
+// Icon vocabulary. These replaced the "Ctx:" / "Peak" / "Off-pk" / "5h:" / "7d:" /
+// "rst:" / "~" / "(xhigh)" text labels — an icon costs the same width or less than the
+// label it replaced but reads at a glance, and the line is dense enough that the words
+// were the bulk of it. Colour still carries severity (green/yellow/red) independently:
+//   🔥  in peak hours   🌙  off-peak     ⏳  5-hour window   📅  7-day window
+//   🔄  window resets at
+//   🐢🚶🏃🚀🛸  effort: low / medium / high / xhigh / max
+//
+// Meters are BLOCK CHARACTERS, not emoji, and that is deliberate: emoji are drawn from
+// the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
+// Anything whose severity must be readable as colour has to be text.
+//   █░░░  context window fill (4 cells, proportional)
+//   ▰▰▰ / ▰▰▱ / ▰▱▱  burn gauge: comfortable / only just makes it / runs dry before reset
+//
+// The path / branch / PR / model-name segments stay plain text: they are self-describing.
 
 const char ESC = (char)27;   // ANSI/OSC escape
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
@@ -160,36 +176,38 @@ using (doc)
         }
     }
 
-    // --- model (magenta), with the current /effort level in parens when the model
-    //     reports one, e.g. "Opus 4.8 (xhigh)". ---
+    // --- model (magenta), with the current /effort level as a glyph when the model
+    //     reports one, e.g. "Opus 5 🚀". ---
     string? model = Str(root, "model", "display_name") ?? Str(root, "model", "id");
     if (!string.IsNullOrEmpty(model))
     {
         string? eff = Str(root, "effort", "level");
-        segments.Add(Color("35", eff is not null ? $"{model} ({eff})" : model));
+        segments.Add(Color("35", eff is not null ? $"{model} {EffortIcon(eff)}" : model));
     }
 
-    // --- context window usage: absolute "used/size" (e.g. Ctx:163k/1M), coloured by
-    //     the absolute token count rather than the percentage — yellow past 200k, red
-    //     past 600k (= 60% of a 1M window). Those are the zones where output quality
-    //     degrades regardless of the nominal window size, so a raw % against a 1M
-    //     window understates the risk. Falls back to the old "%" form when the payload
-    //     doesn't carry the absolute fields (older Claude Code). ---
+    // --- context window usage: a proportional fill meter plus absolute "used/size"
+    //     (e.g. █░░░ 273k/1M), coloured by the absolute token count rather than the
+    //     percentage — yellow past 200k, red past 600k (= 60% of a 1M window). Those are
+    //     the zones where output quality degrades regardless of the nominal window size,
+    //     so a raw % against a 1M window understates the risk. The meter shows the plain
+    //     proportion; the COLOUR carries that risk weighting, which is why a 27%-full
+    //     bar can already be amber. Falls back to the "%" form when the payload doesn't
+    //     carry the absolute fields (older Claude Code). ---
     long? cwUsed = NumL(root, "context_window", "total_input_tokens");
     long? cwSize = NumL(root, "context_window", "context_window_size");
     if (cwUsed is long used && cwSize is long size && used > 0 && size > 0)
     {
         string col = used >= 600_000 ? "31" : used >= 200_000 ? "33" : "32";
-        segments.Add(Color(col, $"Ctx:{HumanTokens(used)}/{HumanTokens(size)}"));
+        segments.Add(Color(col, $"{Meter(used, size)} {HumanTokens(used)}/{HumanTokens(size)}"));
     }
     else if (Num(root, "context_window", "used_percentage") is double pct)
     {
         int p = (int)Math.Round(pct);
         string col = p >= 80 ? "31" : p >= 50 ? "33" : "32";
-        segments.Add(Color(col, $"Ctx:{p}%"));
+        segments.Add(Color(col, $"{Meter(p, 100)} {p}%"));
     }
 
-    // --- Peak/off-peak indicator with countdown ---
+    // --- Peak/off-peak indicator with countdown (🔥 peak / 🌙 off-peak) ---
     // Peak = weekdays 13:00-19:00 UTC. During peak, 5h limits deplete faster;
     // the countdown shows time until the state flips.
     segments.Add(PeakSegment(now));
@@ -284,6 +302,40 @@ static double? UsedPct(JsonElement root, string window)
 
 static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
 
+/// <summary>Three-state burn gauge for an exhaustion projection: the meter to draw, the SGR colour
+/// to draw it in, and whether the window runs dry first. ▰▱▱ red when the projected burn empties
+/// the window BEFORE it resets, ▰▰▱ yellow when the reset only just wins (headroom under a fifth
+/// of <paramref name="window"/>), ▰▰▰ green with comfortable headroom.
+/// Block characters rather than 🔋/🪫 because emoji are drawn from the emoji font's own palette and
+/// ignore ANSI SGR — a "yellow battery" needs the colour to actually apply, and Unicode has no
+/// half-battery glyph to stand in for one.</summary>
+static (string meter, string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long window)
+{
+    if (exhaust <= resetAt) { return ("▰▱▱", "31", true); }
+    return exhaust - resetAt < window / 5 ? ("▰▰▱", "33", false) : ("▰▰▰", "32", false);
+}
+
+/// <summary>A 4-cell proportional fill meter — █ per filled quarter, ░ for the remainder.
+/// Rounds, so a barely-touched window still reads ░░░░ rather than claiming a quarter.</summary>
+static string Meter(long used, long size)
+{
+    int filled = size > 0 ? (int)Math.Clamp((long)Math.Round(4.0 * used / size), 0, 4) : 0;
+    return new string('█', filled) + new string('░', 4 - filled);
+}
+
+/// <summary>Effort level as a single glyph: 🐢 low, 🚶 medium, 🏃 high, 🚀 xhigh, 🛸 max.
+/// Deliberately avoids 🔥, which means peak hours two segments along. An unrecognised level falls
+/// back to its own text in parens, so a level added later renders as itself rather than vanishing.</summary>
+static string EffortIcon(string level) => level.ToLowerInvariant() switch
+{
+    "low" => "🐢",
+    "medium" => "🚶",
+    "high" => "🏃",
+    "xhigh" => "🚀",
+    "max" => "🛸",
+    _ => $"({level})",
+};
+
 /// <summary>Parse an int defensively (git counts) — 0 on empty/non-numeric.</summary>
 static int AsInt(string? s) => int.TryParse(s, out var n) ? n : 0;
 
@@ -317,7 +369,8 @@ static string? Git(string cwd, params string[] gitArgs)
     catch { return null; }
 }
 
-/// <summary>The peak/off-peak segment with a countdown to the next state flip.</summary>
+/// <summary>The peak/off-peak segment with a countdown to the next state flip
+/// (🔥 = in peak, 🌙 = off-peak).</summary>
 static string PeakSegment(long now)
 {
     var utc = DateTime.UtcNow;
@@ -348,7 +401,7 @@ static string PeakSegment(long now)
     string cd = pkSecs < 3600 ? $"{pkSecs / 60}m"
         : pkSecs < 86400 ? $"{pkSecs / 3600}h{(pkSecs % 3600) / 60}m"
         : $"{pkSecs / 86400}d{(pkSecs % 86400) / 3600}h";
-    return pkIn ? Color("31", $"Peak {cd}") : Color("32", $"Off-pk {cd}");
+    return pkIn ? Color("31", $"🔥 {cd}") : Color("32", $"🌙 {cd}");
 }
 
 // ---- Off-hours-aware exhaustion projection (7d window only) ----
@@ -449,8 +502,9 @@ static long ProjectExhaustLinear(long start, long now, double usedPct)
     return now + (long)Math.Round(need);
 }
 
-/// <summary>The "5h" and "7d" rate-limit segments (with an off-hours-aware exhaustion projection),
-/// joined by " | " — empty if the payload carries no rate-limit data.</summary>
+/// <summary>The ⏳ (5h) and 📅 (7d) rate-limit segments (with an off-hours-aware exhaustion projection),
+/// joined by " | " — empty if the payload carries no rate-limit data. Each reads
+/// "&lt;window&gt;&lt;used%&gt; 🔄&lt;resets-at&gt; &lt;battery&gt;&lt;projected-dry-at&gt;".</summary>
 static string RateSegments(JsonElement root, long now)
 {
     string rate = "";
@@ -460,20 +514,25 @@ static string RateSegments(JsonElement root, long now)
         int fiveW = (int)Math.Round(fiveWp);
         long? rst = ResetAt(root, "five_hour");
         string proj = "";
-        bool runsOut = false;
+        bool runsOut = false, tight = false;
         if (rst is long r5 && fiveW >= 10)
         {
             long exhaust = ProjectExhaustLinear(r5 - 5 * 3600, now, fiveWp);
             if (exhaust > now)
             {
-                string ft = FmtTime(exhaust, "HH:mm");
-                runsOut = exhaust <= r5;
-                proj = Color(runsOut ? "31" : "32", $"~{ft}");
+                var (meter, gcol, ro) = BurnGauge(exhaust, r5, 5 * 3600);
+                runsOut = ro;
+                tight = gcol == "33";
+                proj = Color(gcol, $"{meter}{FmtTime(exhaust, "HH:mm")}");
             }
         }
         string col = runsOut || fiveW >= 80 ? "31" : fiveW >= 50 ? "33" : "32";
-        string part = Color(col, $"5h:{fiveW}%");
-        if (rst is long r5b) { part += " rst:" + FmtTime(r5b, "HH:mm"); }
+        string part = Color(col, $"⏳{fiveW}%");
+        // The reset only earns its width once the budget is under pressure — with a green gauge and
+        // a low percentage there is nothing to wait for. It appears as soon as EITHER the percentage
+        // or the burn gauge leaves green, so a high percentage still surfaces it even when the
+        // projection is suppressed (< 10% used, or no reset in the payload).
+        if (rst is long r5b && (col != "32" || tight)) { part += " 🔄" + FmtTime(r5b, "HH:mm"); }
         if (proj.Length > 0) { part += " " + proj; }
         rate = part;
     }
@@ -483,20 +542,22 @@ static string RateSegments(JsonElement root, long now)
         int weekW = (int)Math.Round(weekWp);
         long? rst = ResetAt(root, "seven_day");
         string proj = "";
-        bool runsOut = false;
+        bool runsOut = false, tight = false;
         if (rst is long rw && weekW >= 10)
         {
             long exhaust = ProjectExhaustWorkHours(rw - 7L * 24 * 3600, now, weekWp, now + 30L * 86400);
             if (exhaust > now)
             {
-                string pt = FmtTime(exhaust, "ddd HH:mm");
-                runsOut = exhaust <= rw;
-                proj = Color(runsOut ? "31" : "32", $"~{pt}");
+                var (meter, gcol, ro) = BurnGauge(exhaust, rw, 7L * 24 * 3600);
+                runsOut = ro;
+                tight = gcol == "33";
+                proj = Color(gcol, $"{meter}{FmtTime(exhaust, "ddd HH:mm")}");
             }
         }
         string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 ? "33" : "32";
-        string part = Color(col, $"7d:{weekW}%");
-        if (rst is long rwb) { part += " rst:" + FmtTime(rwb, "ddd HH:mm"); }
+        string part = Color(col, $"📅{weekW}%");
+        // Same rule as the 5h window above: hidden while comfortably green, shown the moment it matters.
+        if (rst is long rwb && (col != "32" || tight)) { part += " 🔄" + FmtTime(rwb, "ddd HH:mm"); }
         if (proj.Length > 0) { part += " " + proj; }
         rate = rate.Length > 0 ? $"{rate} | {part}" : part;
     }
