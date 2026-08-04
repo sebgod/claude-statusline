@@ -16,6 +16,7 @@ using System.Text.Json;
 // label it replaced but reads at a glance, and the line is dense enough that the words
 // were the bulk of it. Colour still carries severity (green/yellow/red) independently:
 //   🔥  in peak hours   🌙  off-peak     ⏳  5-hour window   📅  7-day window
+//   🌅  peak starts within the hour     🌇  peak ends within the hour
 //   🔄  window resets at
 //   🐢🚶🏃🚀🛸  effort: low / medium / high / xhigh / max
 //
@@ -25,9 +26,14 @@ using System.Text.Json;
 //   █░░░  context window fill (4 cells, proportional)
 //   ▰▰▰ / ▰▰▱ / ▰▱▱  burn gauge: comfortable / only just makes it / runs dry before reset
 //
+// One step past red: bold hot-pink (the Fable colour) is the ALARM tier. The ⏳ segment
+// escalates to it when the window is projected dry within 15 minutes AND the reset is
+// more than 15 minutes away — i.e. the reset will not arrive in time to rescue it.
+//
 // The path / branch / PR / model-name segments stay plain text: they are self-describing.
 
 const char ESC = (char)27;   // ANSI/OSC escape
+const string HotPink = "38;5;198;1";   // bold hot-pink: Fable's colour AND the alarm tier past red
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
 
@@ -178,12 +184,18 @@ using (doc)
     }
 
     // --- model (magenta), with the current /effort level as a glyph when the model
-    //     reports one, e.g. "Opus 5 🚀". ---
+    //     reports one, e.g. "Opus 5 🚀". Fable gets bright bold magenta instead, so the
+    //     one model whose name doesn't say which tier it is announces itself. Blink
+    //     (SGR 5) was tried first and CANNOT work here: Claude Code parses the status
+    //     line's ANSI into its own attribute model and its compositor never re-emits
+    //     the blink attribute to the terminal, under either TUI renderer. ---
     string? model = Str(root, "model", "display_name") ?? Str(root, "model", "id");
     if (!string.IsNullOrEmpty(model))
     {
         string? eff = Str(root, "effort", "level");
-        segments.Add(Color("35", eff is not null ? $"{model} {EffortIcon(eff)}" : model));
+        string label = eff is not null ? $"{model} {EffortIcon(eff)}" : model;
+        bool fable = model.StartsWith("Fable", StringComparison.OrdinalIgnoreCase);
+        segments.Add(Color(fable ? HotPink : "35", label));
     }
 
     // --- context window usage: a proportional fill meter plus absolute "used/size"
@@ -465,8 +477,11 @@ static string? Git(string cwd, params string[] gitArgs)
     catch { return null; }
 }
 
-/// <summary>The peak/off-peak segment with a countdown to the next state flip
-/// (🔥 = in peak, 🌙 = off-peak).</summary>
+/// <summary>The peak/off-peak segment with a countdown to the next state flip.
+/// Tri-state: 🔥 = in peak, 🌙 = off-peak, and an amber in-between when the flip is
+/// less than an hour out — 🌅 peak about to start, 🌇 peak about to end. The 1h
+/// threshold matches the countdown's switch to bare minutes, so "shows minutes" and
+/// "transitional colour" are the same state.</summary>
 static string PeakSegment(long now)
 {
     var utc = DateTime.UtcNow;
@@ -497,7 +512,10 @@ static string PeakSegment(long now)
     string cd = pkSecs < 3600 ? $"{pkSecs / 60}m"
         : pkSecs < 86400 ? $"{pkSecs / 3600}h{(pkSecs % 3600) / 60}m"
         : $"{pkSecs / 86400}d{(pkSecs % 86400) / 3600}h";
-    return pkIn ? Color("31", $"🔥 {cd}") : Color("32", $"🌙 {cd}");
+    bool near = pkSecs < 3600;
+    return pkIn
+        ? (near ? Color("33", $"🌇 {cd}") : Color("31", $"🔥 {cd}"))
+        : (near ? Color("33", $"🌅 {cd}") : Color("32", $"🌙 {cd}"));
 }
 
 // ---- Off-hours-aware exhaustion projection (7d window only) ----
@@ -610,7 +628,7 @@ static string RateSegments(JsonElement root, long now)
         int fiveW = (int)Math.Round(fiveWp);
         long? rst = ResetAt(root, "five_hour");
         string proj = "";
-        bool runsOut = false, tight = false;
+        bool runsOut = false, tight = false, critical = false;
         if (rst is long r5 && fiveW >= 10)
         {
             long exhaust = ProjectExhaustLinear(r5 - 5 * 3600, now, fiveWp);
@@ -619,10 +637,14 @@ static string RateSegments(JsonElement root, long now)
                 var (meter, gcol, ro) = BurnGauge(exhaust, r5, 5 * 3600);
                 runsOut = ro;
                 tight = gcol == "33";
-                proj = Color(gcol, $"{meter}{FmtTime(exhaust, "HH:mm")}");
+                // Dry within 15 minutes while the reset is still >15 minutes out: the reset
+                // won't rescue this session — escalate the whole segment past red to the alarm
+                // tier. (Reset within 15 minutes is NOT critical: relief arrives first.)
+                critical = exhaust <= now + 900 && r5 > now + 900;
+                proj = Color(critical ? HotPink : gcol, $"{meter}{FmtTime(exhaust, "HH:mm")}");
             }
         }
-        string col = runsOut || fiveW >= 80 ? "31" : fiveW >= 50 ? "33" : "32";
+        string col = critical ? HotPink : runsOut || fiveW >= 80 ? "31" : fiveW >= 50 ? "33" : "32";
         string part = Color(col, $"⏳{fiveW}%");
         // The reset only earns its width once the budget is under pressure — with a green gauge and
         // a low percentage there is nothing to wait for. It appears as soon as EITHER the percentage
