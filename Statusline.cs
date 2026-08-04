@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -235,7 +236,9 @@ using (doc)
         segments.Add($"{Color("32", $"+{la}")}/{Color("31", $"-{lr}")}");
     }
 
-    string result = string.Join(" | ", segments);
+    // Clip last, on the FULLY BUILT line: the segments carry colour and hyperlinks, so width can
+    // only be judged once they are joined. A 0 budget means "width unknown" and clips nothing.
+    string result = ClipToWidth(string.Join(" | ", segments), ColumnBudget());
     var bytes = Encoding.UTF8.GetBytes(result);
     using var so = Console.OpenStandardOutput();
     so.Write(bytes, 0, bytes.Length);
@@ -301,6 +304,99 @@ static double? UsedPct(JsonElement root, string window)
 }
 
 static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+
+/// <summary>Column width of one rune. Emoji are double-width; the variation selector and ZWJ that
+/// glue sequences together contribute nothing. The explicit BMP list is the Emoji_Presentation set
+/// — codepoints below U+1F300 that still render wide, ⏳ (U+23F3) among them. Without it a BMP
+/// emoji would be counted as one column and the clip would land a column late.</summary>
+static int RuneWidth(Rune r)
+{
+    int v = r.Value;
+    if (v is 0xFE0F or 0x200D) { return 0; }
+    if (v >= 0x1F300) { return 2; }
+    if (v is >= 0x23E9 and <= 0x23F3 or >= 0x2648 and <= 0x2653 or >= 0x26F2 and <= 0x26F3
+        or >= 0x270A and <= 0x270B or >= 0x2753 and <= 0x2755 or >= 0x2795 and <= 0x2797
+        or >= 0x2B1B and <= 0x2B1C) { return 2; }
+    if (v is 0x231A or 0x231B or 0x25FD or 0x25FE or 0x2614 or 0x2615 or 0x267F or 0x2693
+        or 0x26A1 or 0x26AA or 0x26AB or 0x26BD or 0x26BE or 0x26C4 or 0x26C5 or 0x26CE
+        or 0x26D4 or 0x26EA or 0x26F5 or 0x26FA or 0x26FD or 0x2705 or 0x2728 or 0x274C
+        or 0x274E or 0x2757 or 0x27B0 or 0x27BF or 0x2B50 or 0x2B55) { return 2; }
+    return 1;
+}
+
+/// <summary>Walk a rendered line, counting only what the terminal actually prints: ANSI CSI (colour)
+/// and OSC (hyperlink) sequences are skipped wholesale. Returns the visible column width. When
+/// <paramref name="stopAt"/> is non-negative the walk stops as soon as the NEXT glyph would push past
+/// it, reporting the index to cut at in <paramref name="cut"/> — always a rune boundary outside any
+/// escape sequence, so a cut can sever neither a surrogate pair nor a control sequence.</summary>
+static int Walk(string text, int stopAt, out int cut)
+{
+    int width = 0;
+    cut = text.Length;
+    for (int i = 0; i < text.Length;)
+    {
+        if (text[i] == ESC)
+        {
+            int j = i + 1;
+            if (j < text.Length && text[j] == '[')
+            {
+                // CSI: parameter bytes, then a final byte in @-~.
+                j++;
+                while (j < text.Length && (text[j] < '@' || text[j] > '~')) { j++; }
+                i = Math.Min(j + 1, text.Length);
+            }
+            else if (j < text.Length && text[j] == ']')
+            {
+                // OSC: runs to the ST terminator, ESC \ (two chars).
+                j++;
+                while (j < text.Length && text[j] != ESC) { j++; }
+                i = Math.Min(j + 2, text.Length);
+            }
+            else { i = j; }
+            continue;
+        }
+        if (!Rune.TryGetRuneAt(text, i, out Rune rune)) { i++; continue; }   // lone surrogate
+        int w = RuneWidth(rune);
+        if (stopAt >= 0 && width + w > stopAt) { cut = i; return width; }
+        width += w;
+        i += rune.Utf16SequenceLength;
+    }
+    return width;
+}
+
+/// <summary>Visible column width of a rendered line, escapes excluded.</summary>
+static int VisibleWidth(string text) => Walk(text, -1, out _);
+
+/// <summary>Hard-clip a fully built line to a column budget, appending an ellipsis so the truncation
+/// is visible. One column is reserved for that ellipsis. The cut lands on a rune boundary outside any
+/// escape sequence (see <see cref="Walk"/>), and BOTH an SGR reset and an OSC 8 hyperlink terminator
+/// are appended: clipping inside a coloured run would otherwise bleed colour across the rest of the
+/// row, and clipping inside a hyperlink's label would leave the link open so the remainder of the row
+/// stayed clickable. Emitting either terminator when nothing is open is a harmless no-op.</summary>
+static string ClipToWidth(string text, int budget)
+{
+    if (budget <= 2 || VisibleWidth(text) <= budget) { return text; }
+    Walk(text, budget - 1, out int cut);
+    return $"{text[..cut]}…{ESC}[0m{ESC}]8;;{ESC}\\";
+}
+
+/// <summary>The column budget for the finished line, or 0 when it can't be determined — in which case
+/// nothing is clipped, i.e. exactly the old behaviour.
+///
+/// Claude Code's status-line payload carries no terminal width (checked against the 2.1.221 payload:
+/// cwd/model/workspace/version/output_style/cost/context_window/exceeds_200k_tokens/fast_mode/effort/
+/// thinking/rate_limits/vim/agent/remote/pr/worktree — no width anywhere), so the width is discovered
+/// here instead: COLUMNS first as a deliberate override, then the inherited console via
+/// <see cref="ConsoleGeometry.Width"/>. Note that <c>Console.WindowWidth</c> is NOT in that chain —
+/// it queries the redirected stdout handle and throws for this process; CONOUT$ is what works.
+///
+/// One column is held back so a line exactly the width of the terminal cannot wrap.</summary>
+static int ColumnBudget()
+{
+    if (int.TryParse(Environment.GetEnvironmentVariable("COLUMNS"), out int env) && env > 20) { return env - 1; }
+    int console = ConsoleGeometry.Width();
+    return console > 20 ? console - 1 : 0;
+}
 
 /// <summary>Three-state burn gauge for an exhaustion projection: the meter to draw, the SGR colour
 /// to draw it in, and whether the window runs dry first. ▰▱▱ red when the projected burn empties
@@ -755,4 +851,68 @@ static string Rollup(JsonElement r)
     if (fail > 0) { return "fail"; }
     if (pending > 0) { return "pending"; }
     return "pass";
+}
+
+/// <summary>Console geometry straight from Win32.
+///
+/// The status line always runs with its stdout redirected to a pipe — that is how Claude Code
+/// collects the rendered line — so <c>Console.WindowWidth</c> throws: it asks for the screen-buffer
+/// info of the STDOUT handle, and a pipe has none. The terminal size is still perfectly reachable
+/// though, because the process INHERITS its parent terminal's console. <c>CONOUT$</c> is a special
+/// filename that opens that inherited console's active screen buffer directly, bypassing the
+/// redirected handle, and the window rectangle on it is the real column count.
+///
+/// This is why the invocation in settings.json needs no wrapper passing a width along: the value is
+/// read at render time, so it also tracks live window resizes, which a value baked into the command
+/// string could not.</summary>
+internal static class ConsoleGeometry
+{
+    private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
+    private const uint ShareReadWrite = 0x00000003, OpenExisting = 3;
+
+    // DllImport rather than the newer source-generated LibraryImport: the latter emits unsafe code
+    // and so demands AllowUnsafeBlocks across the whole project, which is a lot of blast radius for
+    // three calls. DllImport is resolved at compile time under NativeAOT just the same, and the
+    // signatures here are blittable structs plus one UTF-16 string.
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetConsoleScreenBufferInfo(IntPtr handle, out ScreenBufferInfo info);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Coord { public short X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SmallRect { public short Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScreenBufferInfo
+    {
+        public Coord Size, CursorPosition;
+        public ushort Attributes;
+        public SmallRect Window;
+        public Coord MaximumWindowSize;
+    }
+
+    /// <summary>Visible column count of the inherited console, or 0 when there is no console to ask
+    /// (a headless/CI invocation, or stdin fed from a file) — 0 means "unknown", and the caller
+    /// clips nothing rather than guessing a width.</summary>
+    public static int Width()
+    {
+        IntPtr handle = CreateFile("CONOUT$", GenericRead | GenericWrite, ShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (handle == IntPtr.Zero || handle == new IntPtr(-1)) { return 0; }
+        try
+        {
+            return GetConsoleScreenBufferInfo(handle, out ScreenBufferInfo info)
+                ? info.Window.Right - info.Window.Left + 1
+                : 0;
+        }
+        finally { CloseHandle(handle); }
+    }
 }
