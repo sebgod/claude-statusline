@@ -249,14 +249,19 @@ using (doc)
         segments.Add($"{Color("32", $"+{la}")}/{Color("31", $"-{lr}")}");
     }
 
-    // --- session start stamp (light gray), last on the line: when THIS session began, so a
-    //     glance says how stale the conversation is without doing arithmetic on a duration.
-    //     Being last means ClipToWidth eats it first on a narrow terminal — that is the
-    //     accepted trade for keeping it out of the way of the segments you read constantly. ---
-    if (SessionStart(root, now) is long started)
-    {
-        segments.Add(Color(Gray, FmtTime(started, "HH:mm")));
-    }
+    // --- last-activity stamp (light gray), last on the line. Reads as a wall clock: at the
+    //     moment of any repaint it IS the current time. What it actually holds is when this
+    //     session last did something, so it stays frozen while you are away — which is the
+    //     number you want on returning from lunch, to judge whether the 1-hour prompt cache is
+    //     still warm (each turn refreshes that TTL, so "last turn + 1h" is the deadline).
+    //
+    //     Deliberately NOT DateTime.Now: that only reads as last-activity because the status
+    //     line happens not to repaint while idle. Taking the transcript's last-write time makes
+    //     it true by construction instead of by accident.
+    //
+    //     Being last means ClipToWidth eats it first on a narrow terminal — the accepted trade
+    //     for keeping it clear of the segments you read constantly. ---
+    segments.Add(Color(Gray, FmtTime(LastActivity(root, now), "HH:mm")));
 
     // Clip last, on the FULLY BUILT line: the segments carry colour and hyperlinks, so width can
     // only be judged once they are joined. A 0 budget means "width unknown" and clips nothing.
@@ -290,30 +295,26 @@ static string? Str(JsonElement root, string a, string b)
        && o.TryGetProperty(b, out var v) && v.ValueKind == JsonValueKind.String
         ? v.GetString() : null;
 
-/// <summary>Unix seconds when this session began, or null when it cannot be established.
+/// <summary>Unix seconds of the last activity in this session — the transcript's last-write time,
+/// which advances on every turn and then holds still while the session is idle.
 ///
-/// The payload carries no explicit start time (the 2.1.221 field inventory noted above has none),
-/// so this recovers it in preference order:
-///   1. <c>transcript_path</c>'s file creation time — exact, and a resumed session keeps its
-///      original file, so the stamp stays anchored to when the conversation really started.
-///   2. <c>now - cost.total_duration_ms</c> — a fallback for payloads with no transcript_path.
-///      Less trustworthy: if that field ever measures API time rather than wall clock, this
-///      reads late. It only applies when path 1 is unavailable.</summary>
-static long? SessionStart(JsonElement root, long now)
+/// Falls back to <paramref name="now"/> when there is no readable transcript path: a repaint is
+/// itself activity, so the current time is the honest answer rather than hiding the segment. That
+/// fallback loses the while-you-were-away property, which is why the transcript is preferred.</summary>
+static long LastActivity(JsonElement root, long now)
 {
     if (root.TryGetProperty("transcript_path", out var tp) && tp.ValueKind == JsonValueKind.String
         && tp.GetString() is string path && path.Length > 0)
     {
         try
         {
-            var ct = File.GetCreationTimeUtc(path);
+            var wt = File.GetLastWriteTimeUtc(path);
             // A missing file reports 1601-01-01 rather than throwing, so sanity-check the year.
-            if (ct.Year > 2000) { return new DateTimeOffset(ct, TimeSpan.Zero).ToUnixTimeSeconds(); }
+            if (wt.Year > 2000) { return new DateTimeOffset(wt, TimeSpan.Zero).ToUnixTimeSeconds(); }
         }
-        catch { /* unreadable path — fall through to the duration fallback */ }
+        catch { /* unreadable path — fall through */ }
     }
-    if (Num(root, "cost", "total_duration_ms") is double ms && ms > 0) { return now - (long)(ms / 1000.0); }
-    return null;
+    return now;
 }
 
 /// <summary>Read a nested numeric property (<c>a.b</c>) from the payload, or null.</summary>
