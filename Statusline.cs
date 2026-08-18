@@ -34,6 +34,7 @@ using System.Text.Json;
 
 const char ESC = (char)27;   // ANSI/OSC escape
 const string HotPink = "38;5;198;1";   // bold hot-pink: Fable's colour AND the alarm tier past red
+const string Gray = "38;5;245";        // light gray: a watermark tier for metadata, not data
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
 
@@ -248,6 +249,15 @@ using (doc)
         segments.Add($"{Color("32", $"+{la}")}/{Color("31", $"-{lr}")}");
     }
 
+    // --- session start stamp (light gray), last on the line: when THIS session began, so a
+    //     glance says how stale the conversation is without doing arithmetic on a duration.
+    //     Being last means ClipToWidth eats it first on a narrow terminal — that is the
+    //     accepted trade for keeping it out of the way of the segments you read constantly. ---
+    if (SessionStart(root, now) is long started)
+    {
+        segments.Add(Color(Gray, FmtTime(started, "HH:mm")));
+    }
+
     // Clip last, on the FULLY BUILT line: the segments carry colour and hyperlinks, so width can
     // only be judged once they are joined. A 0 budget means "width unknown" and clips nothing.
     string result = ClipToWidth(string.Join(" | ", segments), ColumnBudget());
@@ -279,6 +289,32 @@ static string? Str(JsonElement root, string a, string b)
     => root.TryGetProperty(a, out var o) && o.ValueKind == JsonValueKind.Object
        && o.TryGetProperty(b, out var v) && v.ValueKind == JsonValueKind.String
         ? v.GetString() : null;
+
+/// <summary>Unix seconds when this session began, or null when it cannot be established.
+///
+/// The payload carries no explicit start time (the 2.1.221 field inventory noted above has none),
+/// so this recovers it in preference order:
+///   1. <c>transcript_path</c>'s file creation time — exact, and a resumed session keeps its
+///      original file, so the stamp stays anchored to when the conversation really started.
+///   2. <c>now - cost.total_duration_ms</c> — a fallback for payloads with no transcript_path.
+///      Less trustworthy: if that field ever measures API time rather than wall clock, this
+///      reads late. It only applies when path 1 is unavailable.</summary>
+static long? SessionStart(JsonElement root, long now)
+{
+    if (root.TryGetProperty("transcript_path", out var tp) && tp.ValueKind == JsonValueKind.String
+        && tp.GetString() is string path && path.Length > 0)
+    {
+        try
+        {
+            var ct = File.GetCreationTimeUtc(path);
+            // A missing file reports 1601-01-01 rather than throwing, so sanity-check the year.
+            if (ct.Year > 2000) { return new DateTimeOffset(ct, TimeSpan.Zero).ToUnixTimeSeconds(); }
+        }
+        catch { /* unreadable path — fall through to the duration fallback */ }
+    }
+    if (Num(root, "cost", "total_duration_ms") is double ms && ms > 0) { return now - (long)(ms / 1000.0); }
+    return null;
+}
 
 /// <summary>Read a nested numeric property (<c>a.b</c>) from the payload, or null.</summary>
 static double? Num(JsonElement root, string a, string b)
@@ -646,12 +682,15 @@ static string RateSegments(JsonElement root, long now)
         }
         string col = critical ? HotPink : runsOut || fiveW >= 80 ? "31" : fiveW >= 50 ? "33" : "32";
         string part = Color(col, $"⏳{fiveW}%");
+        if (proj.Length > 0) { part += " " + proj; }
         // The reset only earns its width once the budget is under pressure — with a green gauge and
         // a low percentage there is nothing to wait for. It appears as soon as EITHER the percentage
         // or the burn gauge leaves green, so a high percentage still surfaces it even when the
         // projection is suppressed (< 10% used, or no reset in the payload).
+        //
+        // It trails the burn gauge so the two pressure signals — the used% and the gauge — stay
+        // adjacent and read as one coloured run, instead of being split by a neutral timestamp.
         if (rst is long r5b && (col != "32" || tight)) { part += " 🔄" + FmtTime(r5b, "HH:mm"); }
-        if (proj.Length > 0) { part += " " + proj; }
         rate = part;
     }
 
@@ -674,9 +713,10 @@ static string RateSegments(JsonElement root, long now)
         }
         string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 ? "33" : "32";
         string part = Color(col, $"📅{weekW}%");
-        // Same rule as the 5h window above: hidden while comfortably green, shown the moment it matters.
-        if (rst is long rwb && (col != "32" || tight)) { part += " 🔄" + FmtTime(rwb, "ddd HH:mm"); }
         if (proj.Length > 0) { part += " " + proj; }
+        // Same rules as the 5h window above: hidden while comfortably green, shown the moment it
+        // matters, and trailing the burn gauge so used% and gauge stay adjacent.
+        if (rst is long rwb && (col != "32" || tight)) { part += " 🔄" + FmtTime(rwb, "ddd HH:mm"); }
         rate = rate.Length > 0 ? $"{rate} | {part}" : part;
     }
 
