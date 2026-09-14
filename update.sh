@@ -23,6 +23,11 @@ case "${1:-}" in
 esac
 
 if [ "$build" = 1 ]; then
+  # NativeAOT links with MSVC link.exe, which the SDK locates via vswhere. vswhere lives in the
+  # VS Installer dir, which is not on PATH under git bash -- without it the link step dies with
+  # "'vswhere.exe' is not recognized". Harmless no-op where the dir is absent.
+  vsi="/c/Program Files (x86)/Microsoft Visual Studio/Installer"
+  if [ -d "$vsi" ]; then PATH="$vsi:$PATH"; fi   # plain && would trip `set -e` when absent
   echo "> dotnet publish (NativeAOT)..."
   dotnet publish -c Release >/dev/null
   exe="$(ls -1 bin/Release/*/*/publish/statusline.exe 2>/dev/null | head -1)"

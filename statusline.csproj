@@ -13,7 +13,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>statusline</AssemblyName>
-    <RuntimeIdentifier>win-arm64</RuntimeIdentifier>
+    <!-- Build for whatever machine is doing the building (win-arm64 on the Surface,
+         win-x64 on the desktop); NativeAOT cannot cross-compile between them. -->
+    <RuntimeIdentifier>$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
     <PublishAot>true</PublishAot>
     <!-- Smaller/faster native image; the date formatting we use is invariant-safe. -->
     <InvariantGlobalization>true</InvariantGlobalization>
