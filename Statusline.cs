@@ -968,6 +968,7 @@ internal static class ConsoleGeometry
     /// clips nothing rather than guessing a width.</summary>
     public static int Width()
     {
+        if (!OperatingSystem.IsWindows()) { return UnixWidth(); }
         IntPtr handle = CreateFile("CONOUT$", GenericRead | GenericWrite, ShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
         if (handle == IntPtr.Zero || handle == new IntPtr(-1)) { return 0; }
         try
@@ -977,5 +978,52 @@ internal static class ConsoleGeometry
                 : 0;
         }
         finally { CloseHandle(handle); }
+    }
+
+    // Unix counterpart of the CONOUT$ trick: stdout is a pipe, but /dev/tty is the controlling
+    // terminal the process inherited, and TIOCGWINSZ on it returns the live column count.
+    // The request number differs per kernel: Linux (x64 and arm64 share the generic numbers) vs BSD/macOS.
+    private static readonly ulong TiocGWinSz = OperatingSystem.IsLinux() ? 0x5413UL : 0x40087468UL;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinSize { public ushort Row, Col, XPixel, YPixel; }
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static extern int Ioctl(int fd, ulong request, out WinSize ws);
+
+    [DllImport("libc", EntryPoint = "close")]
+    private static extern int Close(int fd);
+
+    private static int UnixWidth()
+    {
+        // Apple arm64 passes variadic arguments on the stack, so a fixed-signature P/Invoke of
+        // ioctl() would hand it garbage; ask stty instead (one extra spawn, macOS-arm64 only).
+        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64) { return SttyWidth(); }
+        try
+        {
+            int fd = Open("/dev/tty", 2 /* O_RDWR */);
+            if (fd < 0) { return 0; }
+            try { return Ioctl(fd, TiocGWinSz, out WinSize ws) == 0 ? ws.Col : 0; }
+            finally { Close(fd); }
+        }
+        catch { return 0; }
+    }
+
+    private static int SttyWidth()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("stty") { RedirectStandardOutput = true, UseShellExecute = false };
+            foreach (var a in new[] { "-f", "/dev/tty", "size" }) { psi.ArgumentList.Add(a); }
+            using var p = Process.Start(psi);
+            if (p is null) { return 0; }
+            string[] parts = p.StandardOutput.ReadToEnd().Trim().Split(' ');
+            p.WaitForExit(1000);
+            return parts.Length == 2 && int.TryParse(parts[1], out int cols) ? cols : 0;
+        }
+        catch { return 0; }
     }
 }

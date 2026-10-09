@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rebuild the Claude Code status line (NativeAOT), swap the fresh binary into the path Claude Code
-# actually runs (bin/statusline.exe), and push the source to the public gist. Run after editing
+# actually runs (bin/statusline[.exe]), and push the source to the public gist. Run after editing
 # Program.cs — one command keeps the live status line AND the gist in sync.
 #
 #   ./update.sh              build + deploy + push gist   (default)
@@ -30,17 +30,18 @@ if [ "$build" = 1 ]; then
   if [ -d "$vsi" ]; then PATH="$vsi:$PATH"; fi   # plain && would trip `set -e` when absent
   echo "> dotnet publish (NativeAOT)..."
   dotnet publish -c Release >/dev/null
-  exe="$(ls -1 bin/Release/*/*/publish/statusline.exe 2>/dev/null | head -1)"
-  [ -n "$exe" ] || { echo "  x published exe not found under bin/Release/*/*/publish/" >&2; exit 1; }
+  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe_name=statusline.exe ;; *) exe_name=statusline ;; esac
+  exe="$(ls -1 bin/Release/*/*/publish/$exe_name 2>/dev/null | head -1)"
+  [ -n "$exe" ] || { echo "  x published $exe_name not found under bin/Release/*/*/publish/" >&2; exit 1; }
   # The live exe is invoked on every prompt repaint (tens of ms), so it can be briefly file-locked.
   # Retry the swap over a few seconds to land in a gap between invocations.
-  echo "> swapping bin/statusline.exe..."
+  echo "> swapping bin/$exe_name..."
   ok=0
   for i in $(seq 1 30); do
-    if cp -f "$exe" bin/statusline.exe 2>/dev/null; then ok=1; echo "  ok: swapped on attempt $i"; break; fi
+    if cp -f "$exe" "bin/$exe_name.new" 2>/dev/null && mv -f "bin/$exe_name.new" "bin/$exe_name" 2>/dev/null; then ok=1; echo "  ok: swapped on attempt $i"; break; fi
     sleep 0.2
   done
-  [ "$ok" = 1 ] || { echo "  x could not overwrite bin/statusline.exe (still locked after retries)" >&2; exit 1; }
+  [ "$ok" = 1 ] || { echo "  x could not overwrite bin/$exe_name (still locked after retries)" >&2; exit 1; }
 fi
 
 if [ "$gist" = 1 ]; then
@@ -49,7 +50,8 @@ if [ "$gist" = 1 ]; then
   # Read by RELATIVE path (cwd is this dir) so native python doesn't choke on MSYS /c/... paths.
   # json.dumps() is ASCII-escaped by default, so the primes/arrows in the source survive any stdout
   # encoding. Gist file names: Program.cs -> Statusline.cs (the name the gist has always used).
-  python -c "import json; open('.gist-body.json','w',encoding='utf-8').write(json.dumps({'files':{'Statusline.cs':{'content':open('Program.cs',encoding='utf-8').read()},'statusline.csproj':{'content':open('statusline.csproj',encoding='utf-8').read()},'update.sh':{'content':open('update.sh',encoding='utf-8').read()}}}))"
+  py=$(command -v python3 || command -v python)
+  "$py" -c "import json; open('.gist-body.json','w',encoding='utf-8').write(json.dumps({'files':{'Statusline.cs':{'content':open('Program.cs',encoding='utf-8').read()},'statusline.csproj':{'content':open('statusline.csproj',encoding='utf-8').read()},'update.sh':{'content':open('update.sh',encoding='utf-8').read()}}}))"
   gh api "gists/$GIST_ID" -X PATCH --input .gist-body.json --jq '"  ok: " + .html_url'
 fi
 
