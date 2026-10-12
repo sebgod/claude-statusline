@@ -62,6 +62,9 @@ using (doc)
     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     var segments = new List<string>();
 
+    // The status line is the only thing Claude Code hands rate_limits to: keep a copy for pilot's dashboard.
+    CacheRateLimits(root, now);
+
     // --- cwd: "parent/base" (cyan), wrapped in an OSC 8 file:// link so clicking
     //     it opens the folder in Explorer. ---
     string cwd = Str(root, "workspace", "current_dir") ?? Directory.GetCurrentDirectory();
@@ -353,6 +356,41 @@ static double? UsedPct(JsonElement root, string window)
 }
 
 static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+
+/// <summary>Copy <c>rate_limits</c> to <c>&lt;config dir&gt;/rate-limits.json</c>, with <c>written_at</c>, for pilot's
+/// dashboard, which has no other way to get it. Rewritten when the figures change or the copy is a minute
+/// old, not on every repaint; written to a temp file and moved over, so a reader never sees half of it.
+/// Never throws: a failed copy must not cost the status line.</summary>
+static void CacheRateLimits(JsonElement root, long now)
+{
+    if (!root.TryGetProperty("rate_limits", out var rl) || rl.ValueKind != JsonValueKind.Object) { return; }
+    string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+    string path = Path.Combine(dir, "rate-limits.json");
+    string tmp = $"{path}.{Environment.ProcessId}.tmp";
+    try
+    {
+        if (now - FileMtimeUnix(path) < 60)
+        {
+            using var old = JsonDocument.Parse(File.ReadAllText(path));
+            if (old.RootElement.TryGetProperty("rate_limits", out var prev) && prev.GetRawText() == rl.GetRawText()) { return; }
+        }
+        using (var fs = File.Create(tmp))
+        using (var w = new Utf8JsonWriter(fs))
+        {
+            w.WriteStartObject();
+            w.WritePropertyName("rate_limits");
+            rl.WriteTo(w);
+            w.WriteNumber("written_at", now);
+            w.WriteEndObject();
+        }
+        File.Move(tmp, path, overwrite: true);
+    }
+    catch
+    {
+        try { File.Delete(tmp); } catch { }
+    }
+}
 
 /// <summary>Column width of one rune. Emoji are double-width; the variation selector and ZWJ that
 /// glue sequences together contribute nothing. The explicit BMP list is the Emoji_Presentation set
@@ -968,7 +1006,6 @@ internal static class ConsoleGeometry
     /// clips nothing rather than guessing a width.</summary>
     public static int Width()
     {
-        if (!OperatingSystem.IsWindows()) { return UnixWidth(); }
         IntPtr handle = CreateFile("CONOUT$", GenericRead | GenericWrite, ShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
         if (handle == IntPtr.Zero || handle == new IntPtr(-1)) { return 0; }
         try
@@ -978,52 +1015,5 @@ internal static class ConsoleGeometry
                 : 0;
         }
         finally { CloseHandle(handle); }
-    }
-
-    // Unix counterpart of the CONOUT$ trick: stdout is a pipe, but /dev/tty is the controlling
-    // terminal the process inherited, and TIOCGWINSZ on it returns the live column count.
-    // The request number differs per kernel: Linux (x64 and arm64 share the generic numbers) vs BSD/macOS.
-    private static readonly ulong TiocGWinSz = OperatingSystem.IsLinux() ? 0x5413UL : 0x40087468UL;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WinSize { public ushort Row, Col, XPixel, YPixel; }
-
-    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
-    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
-
-    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
-    private static extern int Ioctl(int fd, ulong request, out WinSize ws);
-
-    [DllImport("libc", EntryPoint = "close")]
-    private static extern int Close(int fd);
-
-    private static int UnixWidth()
-    {
-        // Apple arm64 passes variadic arguments on the stack, so a fixed-signature P/Invoke of
-        // ioctl() would hand it garbage; ask stty instead (one extra spawn, macOS-arm64 only).
-        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64) { return SttyWidth(); }
-        try
-        {
-            int fd = Open("/dev/tty", 2 /* O_RDWR */);
-            if (fd < 0) { return 0; }
-            try { return Ioctl(fd, TiocGWinSz, out WinSize ws) == 0 ? ws.Col : 0; }
-            finally { Close(fd); }
-        }
-        catch { return 0; }
-    }
-
-    private static int SttyWidth()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("stty") { RedirectStandardOutput = true, UseShellExecute = false };
-            foreach (var a in new[] { "-f", "/dev/tty", "size" }) { psi.ArgumentList.Add(a); }
-            using var p = Process.Start(psi);
-            if (p is null) { return 0; }
-            string[] parts = p.StandardOutput.ReadToEnd().Trim().Split(' ');
-            p.WaitForExit(1000);
-            return parts.Length == 2 && int.TryParse(parts[1], out int cols) ? cols : 0;
-        }
-        catch { return 0; }
     }
 }
