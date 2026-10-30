@@ -37,10 +37,16 @@ const string HotPink = "38;5;198;1";   // bold hot-pink: Fable's colour AND the 
 const string Gray = "38;5;245";        // light gray: a watermark tier for metadata, not data
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
+const int RefreshTimeoutMs = 30_000; // the longest a background refresh waits on gh before killing it
 
 if (args.Length >= 4 && args[0] == "--refresh-pr")
 {
-    return await RefreshPr(repoDir: args[1], branch: args[2], cache: args[3]);
+    // Nothing waits on this process (the render that spawned it has long exited), so it must end on
+    // its own and take its gh with it: a job that kills its members when its last handle closes ends
+    // gh however this process goes, and the timeout bounds a gh that never answers. Without both,
+    // a hung gh kept the two of them alive for days, holding the repo folder open.
+    KillOnExitJob.Join();
+    return await RefreshPr(repoDir: args[1], branch: args[2], cache: args[3], timeoutMs: RefreshTimeoutMs);
 }
 
 // ---------------- render mode ----------------
@@ -825,7 +831,9 @@ static void SpawnRefresh(string repoDir, string branch, string cache)
             UseShellExecute = false,
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden,
-            WorkingDirectory = repoDir,
+            // Not the repo: a folder that is a process's working directory cannot be deleted, and the
+            // repo is passed as an argument anyway. Only gh, for its few seconds, runs in it.
+            WorkingDirectory = Path.GetTempPath(),
         };
         psi.ArgumentList.Add("--refresh-pr");
         psi.ArgumentList.Add(repoDir);
@@ -849,10 +857,13 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            // A closed stdin and no prompts: gh asking a question nobody can answer would wait forever.
+            RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = repoDir,
         };
+        psi.Environment["GH_PROMPT_DISABLED"] = "1";
         foreach (var a in new[] { "pr", "view", branch, "--json", "number,url,state,statusCheckRollup" })
         {
             psi.ArgumentList.Add(a);
@@ -860,10 +871,11 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
         using var p = Process.Start(psi);
         if (p is not null)
         {
+            p.StandardInput.Close();
             // Read the pipes and await exit without blocking a thread. timeoutMs <= 0
-            // waits indefinitely (the detached --refresh-pr path); a positive timeout
-            // cancels the wait and kills gh so a slow/hung call can't hold up the inline
-            // cold-cache fetch beyond ~timeoutMs.
+            // waits indefinitely; a positive timeout cancels the wait and kills gh so a
+            // slow/hung call can't hold up the inline cold-cache fetch (or keep the
+            // detached --refresh-pr process alive) beyond ~timeoutMs.
             var outTask = p.StandardOutput.ReadToEndAsync();
             var errTask = p.StandardError.ReadToEndAsync();
             bool completed = true;
@@ -966,6 +978,62 @@ static string Rollup(JsonElement r)
 /// This is why the invocation in settings.json needs no wrapper passing a width along: the value is
 /// read at render time, so it also tracks live window resizes, which a value baked into the command
 /// string could not.</summary>
+/// <summary>Puts this process in a Windows job that kills every member when its last handle closes. The
+/// handle is this process's alone and is never closed by hand, so when the process ends, however it
+/// ends (exit, crash, killed), Windows closes it and the children it started (gh) go with it. A child
+/// joins the job by being started from a member, so call <see cref="Join"/> before starting any.
+/// Best effort: off Windows, or where the job cannot be made, it does nothing.</summary>
+internal static class KillOnExitJob
+{
+    private const int ExtendedLimitInformation = 9;
+    private const uint KillOnJobClose = 0x2000;
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateJobObjectW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObject(IntPtr attributes, string? name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, uint length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION: the basic limits, the I/O counters, then four sizes.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
+    public static void Join()
+    {
+        if (!OperatingSystem.IsWindows()) { return; }
+        try
+        {
+            IntPtr job = CreateJobObject(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) { return; }
+            var limits = new ExtendedLimits { LimitFlags = KillOnJobClose };
+            if (SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf<ExtendedLimits>()))
+            {
+                AssignProcessToJobObject(job, GetCurrentProcess());
+            }
+            // The handle is deliberately left open: closing it is what kills the job.
+        }
+        catch { }
+    }
+}
+
 internal static class ConsoleGeometry
 {
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
