@@ -966,18 +966,6 @@ static string Rollup(JsonElement r)
     return "pass";
 }
 
-/// <summary>Console geometry straight from Win32.
-///
-/// The status line always runs with its stdout redirected to a pipe — that is how Claude Code
-/// collects the rendered line — so <c>Console.WindowWidth</c> throws: it asks for the screen-buffer
-/// info of the STDOUT handle, and a pipe has none. The terminal size is still perfectly reachable
-/// though, because the process INHERITS its parent terminal's console. <c>CONOUT$</c> is a special
-/// filename that opens that inherited console's active screen buffer directly, bypassing the
-/// redirected handle, and the window rectangle on it is the real column count.
-///
-/// This is why the invocation in settings.json needs no wrapper passing a width along: the value is
-/// read at render time, so it also tracks live window resizes, which a value baked into the command
-/// string could not.</summary>
 /// <summary>Puts this process in a Windows job that kills every member when its last handle closes. The
 /// handle is this process's alone and is never closed by hand, so when the process ends, however it
 /// ends (exit, crash, killed), Windows closes it and the children it started (gh) go with it. A child
@@ -1034,6 +1022,18 @@ internal static class KillOnExitJob
     }
 }
 
+/// <summary>Console geometry straight from Win32.
+///
+/// The status line always runs with its stdout redirected to a pipe — that is how Claude Code
+/// collects the rendered line — so <c>Console.WindowWidth</c> throws: it asks for the screen-buffer
+/// info of the STDOUT handle, and a pipe has none. The terminal size is still perfectly reachable
+/// though, because the process INHERITS its parent terminal's console. <c>CONOUT$</c> is a special
+/// filename that opens that inherited console's active screen buffer directly, bypassing the
+/// redirected handle, and the window rectangle on it is the real column count.
+///
+/// This is why the invocation in settings.json needs no wrapper passing a width along: the value is
+/// read at render time, so it also tracks live window resizes, which a value baked into the command
+/// string could not.</summary>
 internal static class ConsoleGeometry
 {
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
