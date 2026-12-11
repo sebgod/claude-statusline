@@ -614,11 +614,14 @@ static string UsageBar(double usedPct, double? pace, string col, int cells, bool
     // which no single colour fixes without knowing the theme (white is 6.1:1 there and 2.6:1 on yellow).
     // With labelOnTrack (the context bar, whose number is the point of it), a label the fill has no room for goes on
     // the track instead, just past the fill (or just past a marker there), in the fill's colour as the rest of the
-    // line's text is. The label takes the first of these spans that holds it whole without covering the marker.
+    // line's text is, and never on the first cell: with no fill before it, a label there read as a caption in front of
+    // a shorter bar (2026-12-12, "💬0%░░░░░░░░"), so at least one cell of bar comes first. It is not drawn on the fill's
+    // colour as a fill label is: two coloured cells at 0 % would read as 20 % used. The label takes the first of these
+    // spans that holds it whole without covering the marker.
     string label = $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%";
     int trackAt = full + (part > 0 ? 1 : 0);
     (int From, int To, bool Fill)[] spans = labelOnTrack
-        ? [(0, full, true), (mark + 1, full, true), (trackAt, cells, false), (Math.Max(mark + 1, trackAt), cells, false)]
+        ? [(0, full, true), (mark + 1, full, true), (Math.Max(trackAt, 1), cells, false), (Math.Max(Math.Max(mark + 1, trackAt), 1), cells, false)]
         : [(0, full, true), (mark + 1, full, true)];
     int labelAt = -1;
     bool labelOnFill = false;
