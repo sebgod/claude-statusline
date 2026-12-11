@@ -24,7 +24,8 @@ using System.Text.Json;
 // the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
 // Anything whose severity must be readable as colour has to be text.
 //   █░░░  context window fill (4 cells, proportional)
-//   ▁▃▅▇█  effort: low / medium / high / xhigh / max, one cell whose fill height is the level
+//   ▁▃▅▇█  effort: low / medium / high / xhigh / max, one cell whose fill height is the level;
+//          max is also drawn in a brighter shade of the model's colour
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
 //               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
@@ -38,6 +39,7 @@ using System.Text.Json;
 
 const char ESC = (char)27;   // ANSI/OSC escape
 const string HotPink = "38;5;198;1";   // bold hot-pink: Fable's colour AND the alarm tier past red
+const string HotPinkBright = "38;5;205;1";   // Fable's colour one step lighter: its effort bar at max
 const string Gray = "38;5;245";        // light gray: a watermark tier for metadata, not data
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
@@ -220,9 +222,19 @@ using (doc)
     if (!string.IsNullOrEmpty(model))
     {
         string? eff = Str(root, "effort", "level");
-        string label = eff is not null ? $"{model} {EffortIcon(eff)}" : model;
         bool fable = model.StartsWith("Fable", StringComparison.OrdinalIgnoreCase);
-        segments.Add(Color(fable ? HotPink : "35", label));
+        string col = fable ? HotPink : "35";
+        string label = Color(col, model);
+        if (eff is not null)
+        {
+            // Max is the full cell AND a brighter shade of the model's colour, so the top of the scale
+            // stands out from xhigh's ▇ by more than one eighth of height: the theme's bright magenta,
+            // or for Fable, whose 198 is already at full brightness, its lighter tint 205 (#ff5faf).
+            bool max = eff.Equals("max", StringComparison.OrdinalIgnoreCase);
+            string effCol = max ? (fable ? HotPinkBright : "95;1") : col;
+            label += " " + Color(effCol, EffortIcon(eff));
+        }
+        segments.Add(label);
     }
 
     // --- context window usage: 💬, then a proportional fill meter plus absolute "used/size"
