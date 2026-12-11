@@ -23,13 +23,15 @@ using System.Text.Json;
 // Meters are BLOCK CHARACTERS, not emoji, and that is deliberate: emoji are drawn from
 // the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
 // Anything whose severity must be readable as colour has to be text.
-//   █░░░  context window fill (4 cells, proportional)
+//   💬██20%░┃░░░  context window: the same bar, as wide, with its % always written (on the track when
+//               the fill has no room), and its ┃ where auto-compact runs
 //   ▁▃▅▇█  effort: low / medium / high / xhigh / max, one cell whose fill height is the level;
 //          max is also drawn in a brighter shade of the model's colour
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
 //               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
+//               The used % is written into the fill, beside the icon, once the fill has room for it.
 //
 // One step past red: bold hot-pink (the Fable colour) is the ALARM tier. The ⏳ segment
 // escalates to it when the window is projected dry within 15 minutes AND the reset is
@@ -44,7 +46,7 @@ const string Gray = "38;5;245";        // light gray: a watermark tier for metad
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
 const int RefreshTimeoutMs = 30_000; // the longest a background refresh waits on gh before killing it
-const int UsageBarCells = 10;   // the ⏳ and 📅 bars: 10 cells of quarters, one step per 2.5%
+const int UsageBarCells = 10;   // every usage bar (💬, ⏳, 📅) is this wide, one size for all three: a cell is 10% and a quarter 2.5%, so it reads as a ruler
 const int RenderBudgetMs = 10_000;   // the longest a render may live, whatever it waits on (stdin, git, a cold gh fetch)
 
 // Hold no folder open. A process's working directory is a handle on that folder, and Claude Code starts this one in the
@@ -237,26 +239,36 @@ using (doc)
         segments.Add(label);
     }
 
-    // --- context window usage: 💬, then a proportional fill meter plus absolute "used/size"
-    //     (e.g. 💬█░░░ 273k/1M), coloured by the absolute token count rather than the
+    // --- context window usage: 💬, then the usage bar (as the ⏳/📅 windows draw it, as wide)
+    //     with its % always written, e.g. 💬██20%░░░░░ — the absolute "used/size" it
+    //     replaced (2026-12-12) is gone. Coloured by the absolute token count rather than the
     //     percentage — yellow past 200k, red past 600k (= 60% of a 1M window). Those are
     //     the zones where output quality degrades regardless of the nominal window size,
-    //     so a raw % against a 1M window understates the risk. The meter shows the plain
-    //     proportion; the COLOUR carries that risk weighting, which is why a 27%-full
-    //     bar can already be amber. Falls back to the "%" form when the payload doesn't
-    //     carry the absolute fields (older Claude Code). ---
+    //     so a raw % against a 1M window understates the risk. The bar shows the plain
+    //     proportion; the COLOUR carries that risk weighting, which is why a 20%-full
+    //     bar can already be amber. Falls back to the payload's own percentage when it
+    //     doesn't carry the absolute fields (older Claude Code). ---
+    //     Its ┃ is where auto-compact runs. The payload names no such point, but its used_percentage is
+    //     total_input_tokens against the auto-compact window, not context_window_size (code.claude.com
+    //     docs/en/statusline, "Context window fields"), so the window is used × 100 / used_percentage:
+    //     a 1M Opus on /autocompact auto reads 400K, the ┃ on its 4th cell (it compacts at about 367K).
+    //     Read only from 10 % up, as the percentage may be a whole number and below that its rounding
+    //     moves the window by more than half a cell; and left out when the window is the whole bar
+    //     (auto-compact off, or as large as the context), where the bar's end already says it.
     long? cwUsed = NumL(root, "context_window", "total_input_tokens");
     long? cwSize = NumL(root, "context_window", "context_window_size");
     if (cwUsed is long used && cwSize is long size && used > 0 && size > 0)
     {
         string col = used >= 600_000 ? "31" : used >= 200_000 ? "33" : "32";
-        segments.Add("💬" + Color(col, $"{Meter(used, size)} {HumanTokens(used)}/{HumanTokens(size)}"));
+        double? compactAt = Num(root, "context_window", "used_percentage") is double toCompact && toCompact >= 10
+            && used * 100.0 / toCompact / size is double share && share < 0.95
+            ? share : null;
+        segments.Add("💬" + UsageBar(100.0 * used / size, compactAt, col, UsageBarCells, labelOnTrack: true));
     }
     else if (Num(root, "context_window", "used_percentage") is double pct)
     {
-        int p = (int)Math.Round(pct);
-        string col = p >= 80 ? "31" : p >= 50 ? "33" : "32";
-        segments.Add("💬" + Color(col, $"{Meter(p, 100)} {p}%"));
+        string col = pct >= 80 ? "31" : pct >= 50 ? "33" : "32";
+        segments.Add("💬" + UsageBar(pct, null, col, UsageBarCells, labelOnTrack: true));
     }
 
     // --- Peak/off-peak indicator with countdown (🔥 peak / 💤 off-peak) ---
@@ -363,12 +375,6 @@ static double? Num(JsonElement root, string a, string b)
 
 /// <summary>Read a nested numeric property (<c>a.b</c>) as a long, or null.</summary>
 static long? NumL(JsonElement root, string a, string b) => Num(root, a, b) is double d ? (long)d : null;
-
-/// <summary>Compact token count: 162589 → "163k", 1000000 → "1M", 1250000 → "1.2M".</summary>
-static string HumanTokens(long n)
-    => n >= 1_000_000
-        ? (n % 1_000_000 == 0 ? $"{n / 1_000_000}M" : $"{n / 1_000_000.0:0.0}M")
-        : $"{(long)Math.Round(n / 1000.0)}k";
 
 /// <summary>Read a Unix-seconds timestamp nested under <c>rate_limits.window.resets_at</c>
 /// (numeric today; also tolerate an ISO-8601 string), or null.</summary>
@@ -542,13 +548,38 @@ static (string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long win
 /// The cell where the fill ends is a shade, ▓ ▒ ░ for three, two and one quarter, not an eighth block
 /// (▏▎▍▌▋▊▉) as /usage uses: an eighth block leaves the rest of its cell as bare terminal background,
 /// which beside the dotted ░ track read as a black bar (2026-12-12). A shade fades into the track instead.</summary>
-static string UsageBar(double usedPct, double? pace, string col, int cells)
+static string UsageBar(double usedPct, double? pace, string col, int cells, bool labelOnTrack = false)
 {
     const string shades = " ░▒▓";   // index = quarters of a cell filled; 0 is never drawn
     int units = (int)Math.Clamp(Math.Round(usedPct / 100 * cells * 4), 0, cells * 4);
     int full = units / 4, part = units % 4;
     int mark = pace is double p ? (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1) : -1;
     bool markOnFill = mark < full || (mark == full && part >= 2);
+
+    // The share as a number, written into the fill where its whole cells have room for it (2026-12-12: at 9 cells
+    // full the bar alone could not say 90 % from 97 %). It starts beside the window's icon; where the marker falls
+    // inside that span it starts just past the marker instead, still on the fill, and with no room either way it is
+    // left out (under 30 %, where the number matters least). Black on the fill colour: reverse video with the fill as
+    // the foreground and pure black (256-colour 16, which no theme remaps and bold never brightens) as the
+    // background. Measured: 5.6 to 8.0:1 on every fill in Campbell and One Half Light, but 3.5:1 on Campbell's red,
+    // which no single colour fixes without knowing the theme (white is 6.1:1 there and 2.6:1 on yellow).
+    // With labelOnTrack (the context bar, whose number is the point of it), a label the fill has no room for goes on
+    // the track instead, just past the fill (or just past a marker there), in the fill's colour as the rest of the
+    // line's text is. The label takes the first of these spans that holds it whole without covering the marker.
+    string label = $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%";
+    int trackAt = full + (part > 0 ? 1 : 0);
+    (int From, int To, bool Fill)[] spans = labelOnTrack
+        ? [(0, full, true), (mark + 1, full, true), (trackAt, cells, false), (Math.Max(mark + 1, trackAt), cells, false)]
+        : [(0, full, true), (mark + 1, full, true)];
+    int labelAt = -1;
+    bool labelOnFill = false;
+    foreach (var (from, to, fill) in spans)
+    {
+        if (from < 0 || from + label.Length > to || (mark >= from && mark < from + label.Length)) { continue; }
+        labelAt = from;
+        labelOnFill = fill;
+        break;
+    }
 
     // Cells of one colour are run together, so the bar costs one escape per run, not per cell.
     var bar = new StringBuilder();
@@ -557,6 +588,7 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
     for (int i = 0; i < cells; i++)
     {
         var (glyph, code) = i == mark ? ('┃', markOnFill ? $"{col};7" : "1")
+            : labelAt >= 0 && i >= labelAt && i < labelAt + label.Length ? (label[i - labelAt], labelOnFill ? $"{col};48;5;16;7" : col)
             : i < full ? ('█', col)
             : i == full && part > 0 ? (shades[part], col)
             : ('░', col);
@@ -566,14 +598,6 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
     }
     if (run.Length > 0) { bar.Append(Color(runCode!, run.ToString())); }
     return bar.ToString();
-}
-
-/// <summary>A 4-cell proportional fill meter — █ per filled quarter, ░ for the remainder.
-/// Rounds, so a barely-touched window still reads ░░░░ rather than claiming a quarter.</summary>
-static string Meter(long used, long size)
-{
-    int filled = size > 0 ? (int)Math.Clamp((long)Math.Round(4.0 * used / size), 0, 4) : 0;
-    return new string('█', filled) + new string('░', 4 - filled);
 }
 
 /// <summary>Effort level as a vertical scale in one cell: ▁ low, ▃ medium, ▅ high, ▇ xhigh, █ max. The
@@ -766,7 +790,7 @@ static long ProjectExhaustLinear(long start, long now, double usedPct)
 
 /// <summary>The ⏳ (5h) and 📅 (7d) rate-limit segments, joined by " | " — empty if the payload carries no
 /// rate-limit data. Each reads "&lt;window&gt;&lt;usage bar&gt; 🔄&lt;resets-at&gt;": the bar (see
-/// <see cref="UsageBar"/>) stands in for the used% and the projected dry-at time it replaced. Its ┃ is
+/// <see cref="UsageBar"/>, which writes the used % into its fill once there is room) stands in for the projected dry-at time it replaced. Its ┃ is
 /// the even pace by the same model as the exhaustion projection that colours it (wall clock for 5h,
 /// working hours for 7d), so fill past the ┃ and a red fill always agree.</summary>
 static string RateSegments(JsonElement root, long now)
