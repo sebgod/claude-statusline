@@ -19,12 +19,12 @@ using System.Text.Json;
 //   🔥  in peak hours   🌙  off-peak     ⏳  5-hour window   📅  7-day window
 //   🌅  peak starts within the hour     🌇  peak ends within the hour
 //   🔄  window resets at
-//   🐢🚶🏃🚀🛸  effort: low / medium / high / xhigh / max
 //
 // Meters are BLOCK CHARACTERS, not emoji, and that is deliberate: emoji are drawn from
 // the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
 // Anything whose severity must be readable as colour has to be text.
 //   █░░░  context window fill (4 cells, proportional)
+//   ▁▃▅▇█  effort: low / medium / high / xhigh / max, one cell whose fill height is the level
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
 //               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
@@ -210,8 +210,8 @@ using (doc)
         }
     }
 
-    // --- model (magenta), with the current /effort level as a glyph when the model
-    //     reports one, e.g. "Opus 5 🚀". Fable gets bright bold magenta instead, so the
+    // --- model (magenta), with the current /effort level as a one-cell vertical scale when
+    //     the model reports one, e.g. "Opus 5 ▇" (see EffortIcon). Fable gets bright bold magenta instead, so the
     //     one model whose name doesn't say which tier it is announces itself. Blink
     //     (SGR 5) was tried first and CANNOT work here: Claude Code parses the status
     //     line's ANSI into its own attribute model and its compositor never re-emits
@@ -564,16 +564,19 @@ static string Meter(long used, long size)
     return new string('█', filled) + new string('░', 4 - filled);
 }
 
-/// <summary>Effort level as a single glyph: 🐢 low, 🚶 medium, 🏃 high, 🚀 xhigh, 🛸 max.
-/// Deliberately avoids 🔥, which means peak hours two segments along. An unrecognised level falls
-/// back to its own text in parens, so a level added later renders as itself rather than vanishing.</summary>
+/// <summary>Effort level as a vertical scale in one cell: ▁ low, ▃ medium, ▅ high, ▇ xhigh, █ max. The
+/// cell is the scale and the fill's height is the level, two eighths a step with max the full cell.
+/// Block characters rather than the 🐢🚶🏃🚀🛸 they replaced (2026-12-12): a block takes the model's
+/// colour where an emoji keeps its own palette, reads as a level without a legend, and costs one column
+/// instead of two. An unrecognised level falls back to its own text in parens, so a level added later
+/// renders as itself rather than vanishing.</summary>
 static string EffortIcon(string level) => level.ToLowerInvariant() switch
 {
-    "low" => "🐢",
-    "medium" => "🚶",
-    "high" => "🏃",
-    "xhigh" => "🚀",
-    "max" => "🛸",
+    "low" => "▁",
+    "medium" => "▃",
+    "high" => "▅",
+    "xhigh" => "▇",
+    "max" => "█",
     _ => $"({level})",
 };
 
