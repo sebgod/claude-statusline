@@ -31,7 +31,7 @@ using System.Text.Json;
 //               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
-//               The used % is written into the fill, beside the icon, once the fill has room for it.
+//               The used % is always written: in the fill beside the icon where it has room, else on the track.
 //
 // One step past red: bold hot-pink (the Fable colour) is the ALARM tier. The ⏳ segment
 // escalates to it when the window is projected dry within 15 minutes AND the reset is
@@ -274,12 +274,12 @@ using (doc)
         double pctAt = int.TryParse(Environment.GetEnvironmentVariable("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"), out int pctOverride)
             && pctOverride is >= 1 and <= 100 ? pctOverride / 100.0 : 1.0;
         double? compactAt = window is double w && w * pctAt / size is double share && share < 0.95 ? share : null;
-        segments.Add("💬" + UsageBar(100.0 * used / size, compactAt, col, UsageBarCells, labelOnTrack: true));
+        segments.Add("💬" + UsageBar(100.0 * used / size, compactAt, col, UsageBarCells));
     }
     else if (Num(root, "context_window", "used_percentage") is double pct)
     {
         string col = pct >= 80 ? "31" : pct >= 50 ? "33" : "32";
-        segments.Add("💬" + UsageBar(pct, null, col, UsageBarCells, labelOnTrack: true));
+        segments.Add("💬" + UsageBar(pct, null, col, UsageBarCells));
     }
 
     // --- Peak/off-peak indicator with countdown (🔥 peak / 💤 off-peak) ---
@@ -597,7 +597,7 @@ static (string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long win
 /// The cell where the fill ends is a shade, ▓ ▒ ░ for three, two and one quarter, not an eighth block
 /// (▏▎▍▌▋▊▉) as /usage uses: an eighth block leaves the rest of its cell as bare terminal background,
 /// which beside the dotted ░ track read as a black bar (2026-12-12). A shade fades into the track instead.</summary>
-static string UsageBar(double usedPct, double? pace, string col, int cells, bool labelOnTrack = false)
+static string UsageBar(double usedPct, double? pace, string col, int cells)
 {
     const string shades = " ░▒▓";   // index = quarters of a cell filled; 0 is never drawn
     int units = (int)Math.Clamp(Math.Round(usedPct / 100 * cells * 4), 0, cells * 4);
@@ -605,24 +605,21 @@ static string UsageBar(double usedPct, double? pace, string col, int cells, bool
     int mark = pace is double p ? (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1) : -1;
     bool markOnFill = mark < full || (mark == full && part >= 2);
 
-    // The share as a number, written into the fill where its whole cells have room for it (2026-12-12: at 9 cells
-    // full the bar alone could not say 90 % from 97 %). It starts beside the window's icon; where the marker falls
-    // inside that span it starts just past the marker instead, still on the fill, and with no room either way it is
-    // left out (under 30 %, where the number matters least). Black on the fill colour: reverse video with the fill as
-    // the foreground and pure black (256-colour 16, which no theme remaps and bold never brightens) as the
-    // background. Measured: 5.6 to 8.0:1 on every fill in Campbell and One Half Light, but 3.5:1 on Campbell's red,
-    // which no single colour fixes without knowing the theme (white is 6.1:1 there and 2.6:1 on yellow).
-    // With labelOnTrack (the context bar, whose number is the point of it), a label the fill has no room for goes on
-    // the track instead, just past the fill (or just past a marker there), in the fill's colour as the rest of the
-    // line's text is, and never on the first cell: with no fill before it, a label there read as a caption in front of
-    // a shorter bar (2026-12-12, "💬0%░░░░░░░░"), so at least one cell of bar comes first. It is not drawn on the fill's
-    // colour as a fill label is: two coloured cells at 0 % would read as 20 % used. The label takes the first of these
-    // spans that holds it whole without covering the marker.
+    // The share as a number, on every bar (2026-12-12: at 9 cells full the bar alone could not say 90 % from 97 %, and
+    // an empty bar said nothing). Written into the fill where its whole cells have room for it, beside the window's
+    // icon, or just past the marker where the marker falls inside that span. Black on the fill colour: reverse video
+    // with the fill as the foreground and pure black (256-colour 16, which no theme remaps and bold never brightens)
+    // as the background. Measured: 5.6 to 8.0:1 on every fill in Campbell and One Half Light, but 3.5:1 on Campbell's
+    // red, which no single colour fixes without knowing the theme (white is 6.1:1 there and 2.6:1 on yellow).
+    // A label the fill has no room for goes on the track instead, just past the fill (or just past a marker there), in
+    // the fill's colour as the rest of the line's text is, and never on the first cell: with no fill before it, a label
+    // there read as a caption in front of a shorter bar (2026-12-12, "💬0%░░░░░░░░"), so at least one cell of bar comes
+    // first. It is not drawn on the fill's colour as a fill label is: two coloured cells at 0 % would read as 20 %
+    // used. The label takes the first of these spans that holds it whole without covering the marker.
     string label = $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%";
     int trackAt = full + (part > 0 ? 1 : 0);
-    (int From, int To, bool Fill)[] spans = labelOnTrack
-        ? [(0, full, true), (mark + 1, full, true), (Math.Max(trackAt, 1), cells, false), (Math.Max(Math.Max(mark + 1, trackAt), 1), cells, false)]
-        : [(0, full, true), (mark + 1, full, true)];
+    (int From, int To, bool Fill)[] spans =
+        [(0, full, true), (mark + 1, full, true), (Math.Max(trackAt, 1), cells, false), (Math.Max(Math.Max(mark + 1, trackAt), 1), cells, false)];
     int labelAt = -1;
     bool labelOnFill = false;
     foreach (var (from, to, fill) in spans)
@@ -842,7 +839,7 @@ static long ProjectExhaustLinear(long start, long now, double usedPct)
 
 /// <summary>The ⏳ (5h) and 📅 (7d) rate-limit segments, joined by " | " — empty if the payload carries no
 /// rate-limit data. Each reads "&lt;window&gt;&lt;usage bar&gt; 🔄&lt;resets-at&gt;": the bar (see
-/// <see cref="UsageBar"/>, which writes the used % into its fill once there is room) stands in for the projected dry-at time it replaced. Its ┃ is
+/// <see cref="UsageBar"/>, which always writes the used %) stands in for the projected dry-at time it replaced. Its ┃ is
 /// the even pace by the same model as the exhaustion projection that colours it (wall clock for 5h,
 /// working hours for 7d), so fill past the ┃ and a red fill always agree.</summary>
 static string RateSegments(JsonElement root, long now)
