@@ -24,7 +24,10 @@ using System.Text.Json;
 // the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
 // Anything whose severity must be readable as colour has to be text.
 //   █░░░  context window fill (4 cells, proportional)
-//   ▰▰▰ / ▰▰▱ / ▰▱▱  burn gauge: comfortable / only just makes it / runs dry before reset
+//   ██▍░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to an
+//               eighth of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
+//               past the ┃ means the window runs dry before it resets; the fill's colour says how
+//               close (green comfortable, yellow only just makes it, red runs dry before reset).
 //
 // One step past red: bold hot-pink (the Fable colour) is the ALARM tier. The ⏳ segment
 // escalates to it when the window is projected dry within 15 minutes AND the reset is
@@ -38,8 +41,21 @@ const string Gray = "38;5;245";        // light gray: a watermark tier for metad
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
 const int RefreshTimeoutMs = 30_000; // the longest a background refresh waits on gh before killing it
+const int UsageBarCells = 10;   // the ⏳ and 📅 bars: 10 cells of eighths, one step per 1.25%
+const int RenderBudgetMs = 10_000;   // the longest a render may live, whatever it waits on (stdin, git, a cold gh fetch)
 
-if (args.Length >= 4 && args[0] == "--refresh-pr")
+// Hold no folder open. A process's working directory is a handle on that folder, and Claude Code starts this one in the
+// session's folder: a run that hung (26 render processes were found alive after days, 2026-11-09) kept landed flights'
+// worktrees from being removed ("held by holder unknown"). The folder is read once, then the process stands in TEMP.
+var startDir = Directory.GetCurrentDirectory();
+try { Directory.SetCurrentDirectory(Path.GetTempPath()); } catch { }
+
+// And never outlive its job: a watchdog timer (no spinning) ends the process past its budget. A refresh's gh is in the
+// kill-on-close job, so it ends with it.
+var isRefresh = args.Length >= 4 && args[0] == "--refresh-pr";
+using var watchdog = new System.Threading.Timer(_ => Environment.Exit(0), null, isRefresh ? RefreshTimeoutMs + 15_000 : RenderBudgetMs, Timeout.Infinite);
+
+if (isRefresh)
 {
     // Nothing waits on this process (the render that spawned it has long exited), so it must end on
     // its own and take its gh with it: a job that kills its members when its last handle closes ends
@@ -73,7 +89,7 @@ using (doc)
 
     // --- cwd: "parent/base" (cyan), wrapped in an OSC 8 file:// link so clicking
     //     it opens the folder in Explorer. ---
-    string cwd = Str(root, "workspace", "current_dir") ?? Directory.GetCurrentDirectory();
+    string cwd = Str(root, "workspace", "current_dir") ?? startDir;
     if (cwd.Length > 0)
     {
         string trimmed = cwd.TrimEnd('/', '\\');
@@ -491,17 +507,49 @@ static int ColumnBudget()
     return console > 20 ? console - 1 : 0;
 }
 
-/// <summary>Three-state burn gauge for an exhaustion projection: the meter to draw, the SGR colour
-/// to draw it in, and whether the window runs dry first. ▰▱▱ red when the projected burn empties
-/// the window BEFORE it resets, ▰▰▱ yellow when the reset only just wins (headroom under a fifth
-/// of <paramref name="window"/>), ▰▰▰ green with comfortable headroom.
-/// Block characters rather than 🔋/🪫 because emoji are drawn from the emoji font's own palette and
-/// ignore ANSI SGR — a "yellow battery" needs the colour to actually apply, and Unicode has no
-/// half-battery glyph to stand in for one.</summary>
-static (string meter, string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long window)
+/// <summary>Three-state burn verdict for an exhaustion projection: the SGR colour it earns, and whether
+/// the window runs dry first. Red when the projected burn empties the window BEFORE it resets, yellow
+/// when the reset only just wins (headroom under a fifth of <paramref name="window"/>), green with
+/// comfortable headroom. The usage bar's fill takes this colour (see <see cref="UsageBar"/>).</summary>
+static (string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long window)
 {
-    if (exhaust <= resetAt) { return ("▰▱▱", "31", true); }
-    return exhaust - resetAt < window / 5 ? ("▰▰▱", "33", false) : ("▰▰▰", "32", false);
+    if (exhaust <= resetAt) { return ("31", true); }
+    return exhaust - resetAt < window / 5 ? ("33", false) : ("32", false);
+}
+
+/// <summary>A usage bar drawn the way Claude's /usage draws one: the used share as a fill rounded to an
+/// eighth of a cell (▏▎▍▌▋▊▉), so 33% of 10 cells is not off by up to a cell; the rest as a ░ track;
+/// and a ┃ on its own cell where an even pace would be by now (<paramref name="pace"/>, 0 to 1; none
+/// when null). Fill and track both take the severity colour <paramref name="col"/>, as the context
+/// meter's █░░░ does; they differ by glyph, so the share never rests on colour alone. The ┃ says where
+/// the pace is by its place: on the track it is bold in the terminal's own foreground; on the fill (at
+/// least half a cell of it) it is in reverse video, a notch cut through the coloured cell, so the fill
+/// keeps its colour under the marker and the notch reads in a dark and a light theme alike. It stays
+/// inside the bar at 0 and at 1. Block characters, not emoji: emoji ignore ANSI SGR.</summary>
+static string UsageBar(double usedPct, double? pace, string col, int cells)
+{
+    const string eighths = " ▏▎▍▌▋▊▉";   // index = eighths of a cell filled; 0 is never drawn
+    int units = (int)Math.Clamp(Math.Round(usedPct / 100 * cells * 8), 0, cells * 8);
+    int full = units / 8, part = units % 8;
+    int mark = pace is double p ? (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1) : -1;
+    bool markOnFill = mark < full || (mark == full && part >= 4);
+
+    // Cells of one colour are run together, so the bar costs one escape per run, not per cell.
+    var bar = new StringBuilder();
+    var run = new StringBuilder();
+    string? runCode = null;
+    for (int i = 0; i < cells; i++)
+    {
+        var (glyph, code) = i == mark ? ('┃', markOnFill ? $"{col};7" : "1")
+            : i < full ? ('█', col)
+            : i == full && part > 0 ? (eighths[part], col)
+            : ('░', col);
+        if (code != runCode && run.Length > 0) { bar.Append(Color(runCode!, run.ToString())); run.Clear(); }
+        runCode = code;
+        run.Append(glyph);
+    }
+    if (run.Length > 0) { bar.Append(Color(runCode!, run.ToString())); }
+    return bar.ToString();
 }
 
 /// <summary>A 4-cell proportional fill meter — █ per filled quarter, ░ for the remainder.
@@ -697,9 +745,11 @@ static long ProjectExhaustLinear(long start, long now, double usedPct)
     return now + (long)Math.Round(need);
 }
 
-/// <summary>The ⏳ (5h) and 📅 (7d) rate-limit segments (with an off-hours-aware exhaustion projection),
-/// joined by " | " — empty if the payload carries no rate-limit data. Each reads
-/// "&lt;window&gt;&lt;used%&gt; 🔄&lt;resets-at&gt; &lt;battery&gt;&lt;projected-dry-at&gt;".</summary>
+/// <summary>The ⏳ (5h) and 📅 (7d) rate-limit segments, joined by " | " — empty if the payload carries no
+/// rate-limit data. Each reads "&lt;window&gt;&lt;usage bar&gt; 🔄&lt;resets-at&gt;": the bar (see
+/// <see cref="UsageBar"/>) stands in for the used% and the projected dry-at time it replaced. Its ┃ is
+/// the even pace by the same model as the exhaustion projection that colours it (wall clock for 5h,
+/// working hours for 7d), so fill past the ┃ and a red fill always agree.</summary>
 static string RateSegments(JsonElement root, long now)
 {
     string rate = "";
@@ -708,34 +758,34 @@ static string RateSegments(JsonElement root, long now)
     {
         int fiveW = (int)Math.Round(fiveWp);
         long? rst = ResetAt(root, "five_hour");
-        string proj = "";
+        double? pace = null;
         bool runsOut = false, tight = false, critical = false;
-        if (rst is long r5 && fiveW >= 10)
+        if (rst is long r5)
         {
-            long exhaust = ProjectExhaustLinear(r5 - 5 * 3600, now, fiveWp);
-            if (exhaust > now)
+            pace = Math.Clamp((double)(now - (r5 - 5 * 3600)) / (5 * 3600), 0, 1);
+            if (fiveW >= 10)
             {
-                var (meter, gcol, ro) = BurnGauge(exhaust, r5, 5 * 3600);
-                runsOut = ro;
-                tight = gcol == "33";
-                // Dry within 15 minutes while the reset is still >15 minutes out: the reset
-                // won't rescue this session — escalate the whole segment past red to the alarm
-                // tier. (Reset within 15 minutes is NOT critical: relief arrives first.)
-                critical = exhaust <= now + 900 && r5 > now + 900;
-                proj = Color(critical ? HotPink : gcol, $"{meter}{FmtTime(exhaust, "HH:mm")}");
+                long exhaust = ProjectExhaustLinear(r5 - 5 * 3600, now, fiveWp);
+                if (exhaust > now)
+                {
+                    var (gcol, ro) = BurnGauge(exhaust, r5, 5 * 3600);
+                    runsOut = ro;
+                    tight = gcol == "33";
+                    // Dry within 15 minutes while the reset is still >15 minutes out: the reset
+                    // won't rescue this session — escalate the whole segment past red to the alarm
+                    // tier. (Reset within 15 minutes is NOT critical: relief arrives first.)
+                    critical = exhaust <= now + 900 && r5 > now + 900;
+                }
             }
         }
-        string col = critical ? HotPink : runsOut || fiveW >= 80 ? "31" : fiveW >= 50 ? "33" : "32";
-        string part = Color(col, $"⏳{fiveW}%");
-        if (proj.Length > 0) { part += " " + proj; }
-        // The reset only earns its width once the budget is under pressure — with a green gauge and
-        // a low percentage there is nothing to wait for. It appears as soon as EITHER the percentage
-        // or the burn gauge leaves green, so a high percentage still surfaces it even when the
-        // projection is suppressed (< 10% used, or no reset in the payload).
-        //
-        // It trails the burn gauge so the two pressure signals — the used% and the gauge — stay
-        // adjacent and read as one coloured run, instead of being split by a neutral timestamp.
-        if (rst is long r5b && (col != "32" || tight)) { part += " 🔄" + FmtTime(r5b, "HH:mm"); }
+        // The fill takes the worse of the two pressure signals: how much is used, and how the burn projects.
+        string col = critical ? HotPink : runsOut || fiveW >= 80 ? "31" : fiveW >= 50 || tight ? "33" : "32";
+        string part = "⏳" + UsageBar(fiveWp, pace, col, UsageBarCells);
+        // The reset only earns its width once the budget is under pressure — with a green bar there is
+        // nothing to wait for. It appears as soon as EITHER the percentage or the burn projection leaves
+        // green, so a high percentage still surfaces it even when the projection is suppressed (< 10%
+        // used, or no reset in the payload).
+        if (rst is long r5b && col != "32") { part += " 🔄" + FmtTime(r5b, "HH:mm"); }
         rate = part;
     }
 
@@ -743,25 +793,29 @@ static string RateSegments(JsonElement root, long now)
     {
         int weekW = (int)Math.Round(weekWp);
         long? rst = ResetAt(root, "seven_day");
-        string proj = "";
+        double? pace = null;
         bool runsOut = false, tight = false;
-        if (rst is long rw && weekW >= 10)
+        if (rst is long rw)
         {
-            long exhaust = ProjectExhaustWorkHours(rw - 7L * 24 * 3600, now, weekWp, now + 30L * 86400);
-            if (exhaust > now)
+            // Even pace in working hours, as the projection counts them: nights are not expected to burn.
+            long start = rw - 7L * 24 * 3600;
+            long total = WorkSecondsBetween(start, rw);
+            if (total > 0) { pace = Math.Clamp((double)WorkSecondsBetween(start, Math.Min(now, rw)) / total, 0, 1); }
+            if (weekW >= 10)
             {
-                var (meter, gcol, ro) = BurnGauge(exhaust, rw, 7L * 24 * 3600);
-                runsOut = ro;
-                tight = gcol == "33";
-                proj = Color(gcol, $"{meter}{FmtTime(exhaust, "ddd HH:mm")}");
+                long exhaust = ProjectExhaustWorkHours(start, now, weekWp, now + 30L * 86400);
+                if (exhaust > now)
+                {
+                    var (gcol, ro) = BurnGauge(exhaust, rw, 7L * 24 * 3600);
+                    runsOut = ro;
+                    tight = gcol == "33";
+                }
             }
         }
-        string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 ? "33" : "32";
-        string part = Color(col, $"📅{weekW}%");
-        if (proj.Length > 0) { part += " " + proj; }
-        // Same rules as the 5h window above: hidden while comfortably green, shown the moment it
-        // matters, and trailing the burn gauge so used% and gauge stay adjacent.
-        if (rst is long rwb && (col != "32" || tight)) { part += " 🔄" + FmtTime(rwb, "ddd HH:mm"); }
+        string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 || tight ? "33" : "32";
+        string part = "📅" + UsageBar(weekWp, pace, col, UsageBarCells);
+        // Same rule as the 5h window above: hidden while comfortably green, shown the moment it matters.
+        if (rst is long rwb && col != "32") { part += " 🔄" + FmtTime(rwb, "ddd HH:mm"); }
         rate = rate.Length > 0 ? $"{rate} | {part}" : part;
     }
 
@@ -864,6 +918,13 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
             WorkingDirectory = repoDir,
         };
         psi.Environment["GH_PROMPT_DISABLED"] = "1";
+        // gh is told its repo and run from TEMP, not from the repo folder: a gh that hangs in the kernel (three were found unkillable on
+        // 2026-11-09, one of them this call) then pins no worktree. With no GitHub origin it falls back to the folder, as before.
+        if (GitHubBase(Git(repoDir, "config", "--get", "remote.origin.url")) is { } web)
+        {
+            psi.Environment["GH_REPO"] = web["https://github.com/".Length..];
+            psi.WorkingDirectory = Path.GetTempPath();
+        }
         foreach (var a in new[] { "pr", "view", branch, "--json", "number,url,state,statusCheckRollup" })
         {
             psi.ArgumentList.Add(a);
