@@ -248,21 +248,32 @@ using (doc)
     //     proportion; the COLOUR carries that risk weighting, which is why a 20%-full
     //     bar can already be amber. Falls back to the payload's own percentage when it
     //     doesn't carry the absolute fields (older Claude Code). ---
-    //     Its ┃ is where auto-compact runs. The payload names no such point, but its used_percentage is
-    //     total_input_tokens against the auto-compact window, not context_window_size (code.claude.com
-    //     docs/en/statusline, "Context window fields"), so the window is used × 100 / used_percentage:
-    //     a 1M Opus on /autocompact auto reads 400K, the ┃ on its 4th cell (it compacts at about 367K).
-    //     Read only from 10 % up, as the percentage may be a whole number and below that its rounding
-    //     moves the window by more than half a cell; and left out when the window is the whole bar
-    //     (auto-compact off, or as large as the context), where the bar's end already says it.
+    //     Its ┃ is where auto-compact runs. The payload names no such point, so it comes from the settings
+    //     (AutoCompactWindowSetting: modelSettings.<model>.autoCompactWindow, 600000 for Opus here) and is
+    //     checked against the payload: its used_percentage is total_input_tokens against the auto-compact
+    //     window, not context_window_size (code.claude.com docs/en/statusline, "Context window fields"), so
+    //     the window in force is used × 100 / used_percentage (a 1M Opus on /autocompact auto reads 400K; it
+    //     compacts at about 367K). That figure is read only from 10 % up, as the percentage may be a whole
+    //     number and below that its rounding moves the window by more than half a cell. No ┃ when the window
+    //     is the whole bar (auto-compact off, or as large as the context): the bar's end already says it.
     long? cwUsed = NumL(root, "context_window", "total_input_tokens");
     long? cwSize = NumL(root, "context_window", "context_window_size");
     if (cwUsed is long used && cwSize is long size && used > 0 && size > 0)
     {
         string col = used >= 600_000 ? "31" : used >= 200_000 ? "33" : "32";
-        double? compactAt = Num(root, "context_window", "used_percentage") is double toCompact && toCompact >= 10
-            && used * 100.0 / toCompact / size is double share && share < 0.95
-            ? share : null;
+        // The window this machine's settings name is exact, and taken while the payload's figure agrees with it
+        // (within a tenth). Where they part, something the settings file does not show is in force (a project's
+        // settings, the --autocompact flag), and the payload's figure is: put on the nearest 25k, the bar's
+        // quarter-cell on 1M, so a whole-number percentage ticking up does not walk the ┃ across a cell's edge
+        // (600K is one: 595K and 605K floor to different cells). CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, the share of the
+        // window it compacts at, moves the ┃ to that share.
+        double? derived = Num(root, "context_window", "used_percentage") is double toCompact && toCompact >= 10
+            ? Math.Round(used * 100.0 / toCompact / 25_000) * 25_000 : null;
+        double? window = AutoCompactWindowSetting(Str(root, "model", "id")) is long set
+            && (derived is not double seen || Math.Abs(seen - set) <= 0.1 * set) ? set : derived;
+        double pctAt = int.TryParse(Environment.GetEnvironmentVariable("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"), out int pctOverride)
+            && pctOverride is >= 1 and <= 100 ? pctOverride / 100.0 : 1.0;
+        double? compactAt = window is double w && w * pctAt / size is double share && share < 0.95 ? share : null;
         segments.Add("💬" + UsageBar(100.0 * used / size, compactAt, col, UsageBarCells, labelOnTrack: true));
     }
     else if (Num(root, "context_window", "used_percentage") is double pct)
@@ -398,6 +409,46 @@ static double? UsedPct(JsonElement root, string window)
 
 static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
 
+/// <summary>Claude Code's config directory: <c>CLAUDE_CONFIG_DIR</c>, else <c>~/.claude</c>.</summary>
+static string ConfigDir() => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")
+    ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+
+/// <summary>The auto-compact window this machine sets for <paramref name="modelId"/>, in tokens, in Claude Code's order:
+/// <c>CLAUDE_CODE_AUTO_COMPACT_WINDOW</c> (a count, or with k or M; raised to 100000 as Claude Code raises it), else the
+/// user settings' <c>modelSettings.&lt;model&gt;.autoCompactWindow</c>, else their <c>autoCompactWindow</c>. Null for none,
+/// for <c>"auto"</c> (the model's own window, which only the payload says) and when the file cannot be read. A
+/// project's settings and the <c>--autocompact</c> flag are not read here; the payload's figure catches those.</summary>
+static long? AutoCompactWindowSetting(string? modelId)
+{
+    if (TokenCount(Environment.GetEnvironmentVariable("CLAUDE_CODE_AUTO_COMPACT_WINDOW")) is long fromEnv) { return Math.Max(fromEnv, 100_000); }
+    try
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(ConfigDir(), "settings.json")),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        var settings = doc.RootElement;
+        // The payload's id may carry a suffix (claude-opus-5-5[1m]); the settings key the bare id.
+        string? id = modelId?.Split('[')[0];
+        if (id is not null && settings.TryGetProperty("modelSettings", out var models) && models.ValueKind == JsonValueKind.Object
+            && models.TryGetProperty(id, out var model) && model.ValueKind == JsonValueKind.Object && model.TryGetProperty("autoCompactWindow", out var own))
+        {
+            return own.ValueKind == JsonValueKind.Number ? own.GetInt64() : null;
+        }
+        return settings.TryGetProperty("autoCompactWindow", out var all) && all.ValueKind == JsonValueKind.Number ? all.GetInt64() : null;
+    }
+    catch { return null; }
+}
+
+/// <summary>A token count as Claude Code's settings write one: <c>600000</c>, <c>600k</c>, <c>1M</c>; null for none or nonsense.</summary>
+static long? TokenCount(string? text)
+{
+    if (string.IsNullOrWhiteSpace(text)) { return null; }
+    string t = text.Trim();
+    long unit = 1;
+    if (t.EndsWith('k') || t.EndsWith('K')) { unit = 1_000; t = t[..^1]; }
+    else if (t.EndsWith('m') || t.EndsWith('M')) { unit = 1_000_000; t = t[..^1]; }
+    return double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && v > 0 ? (long)(v * unit) : null;
+}
+
 /// <summary>Copy <c>rate_limits</c> to <c>&lt;config dir&gt;/rate-limits.json</c>, with <c>written_at</c>, for pilot's
 /// dashboard, which has no other way to get it. Rewritten when the figures change or the copy is a minute
 /// old, not on every repaint; written to a temp file and moved over, so a reader never sees half of it.
@@ -405,9 +456,7 @@ static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
 static void CacheRateLimits(JsonElement root, long now)
 {
     if (!root.TryGetProperty("rate_limits", out var rl) || rl.ValueKind != JsonValueKind.Object) { return; }
-    string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-    string path = Path.Combine(dir, "rate-limits.json");
+    string path = Path.Combine(ConfigDir(), "rate-limits.json");
     string tmp = $"{path}.{Environment.ProcessId}.tmp";
     try
     {
