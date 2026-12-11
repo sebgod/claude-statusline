@@ -16,7 +16,7 @@ using System.Text.Json;
 // label it replaced but reads at a glance, and the line is dense enough that the words
 // were the bulk of it. Colour still carries severity (green/yellow/red) independently:
 //   💬  context window
-//   🔥  in peak hours   🌙  off-peak     ⏳  5-hour window   📅  7-day window
+//   🔥  in peak hours   💤  off-peak     ⏳  5-hour window   📅  7-day window
 //   🌅  peak starts within the hour     🌇  peak ends within the hour
 //   🔄  window resets at
 //
@@ -259,7 +259,7 @@ using (doc)
         segments.Add("💬" + Color(col, $"{Meter(p, 100)} {p}%"));
     }
 
-    // --- Peak/off-peak indicator with countdown (🔥 peak / 🌙 off-peak) ---
+    // --- Peak/off-peak indicator with countdown (🔥 peak / 💤 off-peak) ---
     // Peak = weekdays 13:00-19:00 UTC. During peak, 5h limits deplete faster;
     // the countdown shows time until the state flips.
     segments.Add(PeakSegment(now));
@@ -626,7 +626,7 @@ static string? Git(string cwd, params string[] gitArgs)
 }
 
 /// <summary>The peak/off-peak segment with a countdown to the next state flip.
-/// Tri-state: 🔥 = in peak, 🌙 = off-peak, and an amber in-between when the flip is
+/// Tri-state: 🔥 = in peak, 💤 = off-peak, and an amber in-between when the flip is
 /// less than an hour out — 🌅 peak about to start, 🌇 peak about to end. The 1h
 /// threshold matches the countdown's switch to bare minutes, so "shows minutes" and
 /// "transitional colour" are the same state.</summary>
@@ -663,7 +663,7 @@ static string PeakSegment(long now)
     bool near = pkSecs < 3600;
     return pkIn
         ? (near ? Color("33", $"🌇 {cd}") : Color("31", $"🔥 {cd}"))
-        : (near ? Color("33", $"🌅 {cd}") : Color("32", $"🌙 {cd}"));
+        : (near ? Color("33", $"🌅 {cd}") : Color("32", $"💤 {cd}"));
 }
 
 // ---- Off-hours-aware exhaustion projection (7d window only) ----
