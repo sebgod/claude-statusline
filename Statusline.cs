@@ -15,6 +15,7 @@ using System.Text.Json;
 // "rst:" / "~" / "(xhigh)" text labels — an icon costs the same width or less than the
 // label it replaced but reads at a glance, and the line is dense enough that the words
 // were the bulk of it. Colour still carries severity (green/yellow/red) independently:
+//   💬  context window
 //   🔥  in peak hours   🌙  off-peak     ⏳  5-hour window   📅  7-day window
 //   🌅  peak starts within the hour     🌇  peak ends within the hour
 //   🔄  window resets at
@@ -224,8 +225,8 @@ using (doc)
         segments.Add(Color(fable ? HotPink : "35", label));
     }
 
-    // --- context window usage: a proportional fill meter plus absolute "used/size"
-    //     (e.g. █░░░ 273k/1M), coloured by the absolute token count rather than the
+    // --- context window usage: 💬, then a proportional fill meter plus absolute "used/size"
+    //     (e.g. 💬█░░░ 273k/1M), coloured by the absolute token count rather than the
     //     percentage — yellow past 200k, red past 600k (= 60% of a 1M window). Those are
     //     the zones where output quality degrades regardless of the nominal window size,
     //     so a raw % against a 1M window understates the risk. The meter shows the plain
@@ -237,13 +238,13 @@ using (doc)
     if (cwUsed is long used && cwSize is long size && used > 0 && size > 0)
     {
         string col = used >= 600_000 ? "31" : used >= 200_000 ? "33" : "32";
-        segments.Add(Color(col, $"{Meter(used, size)} {HumanTokens(used)}/{HumanTokens(size)}"));
+        segments.Add("💬" + Color(col, $"{Meter(used, size)} {HumanTokens(used)}/{HumanTokens(size)}"));
     }
     else if (Num(root, "context_window", "used_percentage") is double pct)
     {
         int p = (int)Math.Round(pct);
         string col = p >= 80 ? "31" : p >= 50 ? "33" : "32";
-        segments.Add(Color(col, $"{Meter(p, 100)} {p}%"));
+        segments.Add("💬" + Color(col, $"{Meter(p, 100)} {p}%"));
     }
 
     // --- Peak/off-peak indicator with countdown (🔥 peak / 🌙 off-peak) ---
