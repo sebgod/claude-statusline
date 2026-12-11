@@ -24,8 +24,8 @@ using System.Text.Json;
 // the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
 // Anything whose severity must be readable as colour has to be text.
 //   █░░░  context window fill (4 cells, proportional)
-//   ██▍░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to an
-//               eighth of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
+//   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
+//               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
 //
@@ -41,7 +41,7 @@ const string Gray = "38;5;245";        // light gray: a watermark tier for metad
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
 const int RefreshTimeoutMs = 30_000; // the longest a background refresh waits on gh before killing it
-const int UsageBarCells = 10;   // the ⏳ and 📅 bars: 10 cells of eighths, one step per 1.25%
+const int UsageBarCells = 10;   // the ⏳ and 📅 bars: 10 cells of quarters, one step per 2.5%
 const int RenderBudgetMs = 10_000;   // the longest a render may live, whatever it waits on (stdin, git, a cold gh fetch)
 
 // Hold no folder open. A process's working directory is a handle on that folder, and Claude Code starts this one in the
@@ -517,22 +517,25 @@ static (string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long win
     return exhaust - resetAt < window / 5 ? ("33", false) : ("32", false);
 }
 
-/// <summary>A usage bar drawn the way Claude's /usage draws one: the used share as a fill rounded to an
-/// eighth of a cell (▏▎▍▌▋▊▉), so 33% of 10 cells is not off by up to a cell; the rest as a ░ track;
+/// <summary>A usage bar drawn the way Claude's /usage draws one: the used share as a fill rounded to a
+/// quarter of a cell, so 33% of 10 cells is not off by up to a cell; the rest as a ░ track;
 /// and a ┃ on its own cell where an even pace would be by now (<paramref name="pace"/>, 0 to 1; none
 /// when null). Fill and track both take the severity colour <paramref name="col"/>, as the context
 /// meter's █░░░ does; they differ by glyph, so the share never rests on colour alone. The ┃ says where
 /// the pace is by its place: on the track it is bold in the terminal's own foreground; on the fill (at
 /// least half a cell of it) it is in reverse video, a notch cut through the coloured cell, so the fill
 /// keeps its colour under the marker and the notch reads in a dark and a light theme alike. It stays
-/// inside the bar at 0 and at 1. Block characters, not emoji: emoji ignore ANSI SGR.</summary>
+/// inside the bar at 0 and at 1. Block characters, not emoji: emoji ignore ANSI SGR.
+/// The cell where the fill ends is a shade, ▓ ▒ ░ for three, two and one quarter, not an eighth block
+/// (▏▎▍▌▋▊▉) as /usage uses: an eighth block leaves the rest of its cell as bare terminal background,
+/// which beside the dotted ░ track read as a black bar (2026-12-12). A shade fades into the track instead.</summary>
 static string UsageBar(double usedPct, double? pace, string col, int cells)
 {
-    const string eighths = " ▏▎▍▌▋▊▉";   // index = eighths of a cell filled; 0 is never drawn
-    int units = (int)Math.Clamp(Math.Round(usedPct / 100 * cells * 8), 0, cells * 8);
-    int full = units / 8, part = units % 8;
+    const string shades = " ░▒▓";   // index = quarters of a cell filled; 0 is never drawn
+    int units = (int)Math.Clamp(Math.Round(usedPct / 100 * cells * 4), 0, cells * 4);
+    int full = units / 4, part = units % 4;
     int mark = pace is double p ? (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1) : -1;
-    bool markOnFill = mark < full || (mark == full && part >= 4);
+    bool markOnFill = mark < full || (mark == full && part >= 2);
 
     // Cells of one colour are run together, so the bar costs one escape per run, not per cell.
     var bar = new StringBuilder();
@@ -542,7 +545,7 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
     {
         var (glyph, code) = i == mark ? ('┃', markOnFill ? $"{col};7" : "1")
             : i < full ? ('█', col)
-            : i == full && part > 0 ? (eighths[part], col)
+            : i == full && part > 0 ? (shades[part], col)
             : ('░', col);
         if (code != runCode && run.Length > 0) { bar.Append(Color(runCode!, run.ToString())); run.Clear(); }
         runCode = code;
