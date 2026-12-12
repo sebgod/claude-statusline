@@ -69,6 +69,10 @@ for a few seconds while Claude Code has the old one open. That local build does 
 `./update.sh --release` puts a release back. Then commit and push as usual; once the push has made its release, every
 machine on a release takes it within the hour.
 
+There are two kinds of test. The unit tests (`tests/Statusline.Tests`, xUnit) check the pure helpers in memory with
+fixed inputs: `dotnet test tests/Statusline.Tests -c Release`. The root project never compiles them, so the exe and the
+release are unchanged. CI runs them before the publish, on both architectures.
+
 The output tests run the built exe over a table of payloads in an isolated environment (its own temp, config and
 git fixture, never your `~/.claude`) and check what each line must and must not contain:
 `pwsh tests/OutputTests.ps1` builds a Release exe and runs them; `-Exe <path>` tests one you already have. To prove a
