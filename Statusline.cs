@@ -25,9 +25,10 @@ using System.Text.Json;
 // Anything whose severity must be readable as colour has to be text.
 //   💬██20%░┃░░░  context window: the same bar, as wide, with its % always written (on the track when
 //               the fill has no room), and its ┃ where auto-compact runs
-//   ▁▃▅▇█  effort: low / medium / high / xhigh / max, one cell whose fill height is the level
-//          (xhigh adds its x after the bar: ▇x);
-//          max is also drawn in a brighter shade of the model's colour
+//   ▁▃▅▇█  effort meter, low / medium / high / xhigh / max: the whole scale, lit in the model's
+//          colour up to the level and dim grey past it (xhigh: ▁▃▅▇ lit, █ dim), where the line
+//          has room; else one cell, its fill's height the level, on a dark grey track (xhigh: ▇).
+//          Max lights the scale in a brighter shade of the model's colour
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
 //               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
@@ -43,6 +44,9 @@ using System.Text.Json;
 const char ESC = (char)27;   // ANSI/OSC escape
 const string HotPink = "38;5;198;1";   // bold hot-pink: Fable's colour AND the alarm tier past red
 const string HotPinkBright = "38;5;205;1";   // Fable's colour one step lighter: its effort bar at max
+const string EffortScale = "▁▃▅▇█";   // the effort meter's bars: low, medium, high, xhigh, max
+const string EffortOff = "38;5;240";   // an effort bar not reached (#585858): dim on dark and light themes, never mistaken for lit
+const string EffortTrack = "48;5;238";   // the one-cell effort form's background (#444444): its scale's empty part, visible on dark and light themes
 const string Gray = "38;5;245";        // light gray: a watermark tier for metadata, not data
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
@@ -215,13 +219,16 @@ using (doc)
         }
     }
 
-    // --- model (magenta), with the current /effort level as a one-cell vertical scale when
-    //     the model reports one, e.g. "Opus 5 ▇x" (see EffortIcon). Fable gets bright bold magenta instead, so the
+    // --- model (magenta), with the current /effort level when the model reports one: a five-bar
+    //     meter where the line has room, e.g. "Opus 5 ▁▃▅▇█" with the last bar dim at xhigh
+    //     (EffortMeter), else one cell on a track, "Opus 5 ▇" (EffortCell). Fable gets bright bold magenta instead, so the
     //     one model whose name doesn't say which tier it is announces itself. Blink
     //     (SGR 5) was tried first and CANNOT work here: Claude Code parses the status
     //     line's ANSI into its own attribute model and its compositor never re-emits
     //     the blink attribute to the terminal, under either TUI renderer. ---
     string? model = Str(root, "model", "display_name") ?? Str(root, "model", "id");
+    int modelAt = -1;             // where the model segment sits in segments
+    string? modelNarrow = null;   // that segment with the one-cell effort form, for a line without room for the meter
     if (!string.IsNullOrEmpty(model))
     {
         string? eff = Str(root, "effort", "level");
@@ -230,13 +237,17 @@ using (doc)
         string label = Color(col, model);
         if (eff is not null)
         {
-            // Max is the full cell AND a brighter shade of the model's colour, so the top of the scale
-            // stands out from xhigh's ▇ by more than one eighth of height: the theme's bright magenta,
-            // or for Fable, whose 198 is already at full brightness, its lighter tint 205 (#ff5faf).
+            // Max lights the whole scale AND in a brighter shade of the model's colour, so the top of it
+            // stands out from xhigh by more than its last bar: the theme's bright magenta, or for Fable,
+            // whose 198 is already at full brightness, its lighter tint 205 (#ff5faf).
+            // Two forms: the five-bar meter where the line has room for it, else the one cell (chosen at the
+            // end, once the whole line can be measured).
             bool max = eff.Equals("max", StringComparison.OrdinalIgnoreCase);
-            string effCol = max ? (fable ? HotPinkBright : "95;1") : col;
-            label += " " + Color(effCol, EffortIcon(eff));
+            string lit = max ? (fable ? HotPinkBright : "95;1") : col;
+            modelNarrow = label + " " + EffortCell(eff, lit);
+            label += " " + EffortMeter(eff, lit);
         }
+        modelAt = segments.Count;
         segments.Add(label);
     }
 
@@ -327,7 +338,17 @@ using (doc)
 
     // Clip last, on the FULLY BUILT line: the segments carry colour and hyperlinks, so width can
     // only be judged once they are joined. A 0 budget means "width unknown" and clips nothing.
-    string result = ClipToWidth(string.Join(" | ", segments), ColumnBudget());
+    // Before clipping, the effort meter gives way to its one cell if the line has no room for the
+    // meter's four extra columns; with the width unknown it takes the one cell too, the form that
+    // costs least on a line nothing will clip.
+    int budget = ColumnBudget();
+    string joined = string.Join(" | ", segments);
+    if (modelNarrow is not null && (budget == 0 || VisibleWidth(joined) > budget))
+    {
+        segments[modelAt] = modelNarrow;
+        joined = string.Join(" | ", segments);
+    }
+    string result = ClipToWidth(joined, budget);
     var bytes = Encoding.UTF8.GetBytes(result);
     using var so = Console.OpenStandardOutput();
     so.Write(bytes, 0, bytes.Length);
@@ -660,23 +681,37 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
     return bar.ToString();
 }
 
-/// <summary>Effort level as a vertical scale in one cell: ▁ low, ▃ medium, ▅ high, ▇ xhigh, █ max. The
-/// cell is the scale and the fill's height is the level, two eighths a step with max the full cell.
-/// Block characters rather than the 🐢🚶🏃🚀🛸 they replaced (2026-12-12): a block takes the model's
-/// colour where an emoji keeps its own palette, reads as a level without a legend, and costs one column
-/// instead of two. xhigh also carries its x after the bar (▇x): one eighth below max's full cell, the ▇
-/// alone was hard to tell from █ or ▅ at a glance (2026-12-12). The x goes after, not before, so the bar
-/// stays in the same column at every level. An unrecognised level falls back to its own text in parens,
-/// so a level added later renders as itself rather than vanishing.</summary>
-static string EffortIcon(string level) => level.ToLowerInvariant() switch
+/// <summary>An effort level's place on <see cref="EffortScale"/>: 1 for low up to 5 for max, 0 for a level it
+/// does not know.</summary>
+static int EffortRank(string level)
+    => level.ToLowerInvariant() switch { "low" => 1, "medium" => 2, "high" => 3, "xhigh" => 4, "max" => 5, _ => 0 };
+
+/// <summary>The effort level drawn as the whole scale <see cref="EffortScale"/>, a signal meter: the bars up to
+/// the level lit in <paramref name="lit"/>, the rest in <see cref="EffortOff"/>, so low is ▁ lit and ▃▅▇█ dim, and
+/// max all five lit. The wide form, five columns: the line uses it when it has the room, and
+/// <see cref="EffortCell"/> when it does not. No terminal glyph draws a dashed partial block, so "not reached" is
+/// a dim grey. An unrecognised level falls back to its own text in parens, so a level added later renders as
+/// itself rather than vanishing.</summary>
+static string EffortMeter(string level, string lit)
 {
-    "low" => "▁",
-    "medium" => "▃",
-    "high" => "▅",
-    "xhigh" => "▇x",
-    "max" => "█",
-    _ => $"({level})",
-};
+    int rank = EffortRank(level);
+    if (rank == 0) { return Color(lit, $"({level})"); }
+    string meter = Color(lit, EffortScale[..rank]);
+    return rank < EffortScale.Length ? meter + Color(EffortOff, EffortScale[rank..]) : meter;
+}
+
+/// <summary>The effort level as one cell of <see cref="EffortScale"/>, its fill's height the level, drawn on
+/// <see cref="EffortTrack"/> so the part above the fill is the scale's empty track rather than bare terminal
+/// background: on black, the eighth ▇ leaves empty read as the gap between lines and xhigh looked like max
+/// (2026-12-12). The narrow form, one column, for a line without room for <see cref="EffortMeter"/>.
+/// Block characters rather than the 🐢🚶🏃🚀🛸 they replaced (2026-12-12): a block takes the model's colour
+/// where an emoji keeps its own palette, and reads as a level without a legend. The same "(level)" fallback,
+/// with no track.</summary>
+static string EffortCell(string level, string lit)
+{
+    int rank = EffortRank(level);
+    return rank == 0 ? Color(lit, $"({level})") : Color($"{lit};{EffortTrack}", EffortScale[rank - 1].ToString());
+}
 
 /// <summary>Parse an int defensively (git counts) — 0 on empty/non-numeric.</summary>
 static int AsInt(string? s) => int.TryParse(s, out var n) ? n : 0;
