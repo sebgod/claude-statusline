@@ -13,6 +13,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>statusline</AssemblyName>
+    <!-- The only place MAJOR.MINOR is written. CI reads it back and appends the run number (v1.0.<run>, the
+         release's tag), passing it as -p:Version; a local build is $(VersionMajorMinor).0. -->
+    <VersionMajorMinor>1.0</VersionMajorMinor>
+    <VersionPrefix Condition="'$(VersionPrefix)' == ''">$(VersionMajorMinor).0</VersionPrefix>
     <!-- Build for whatever machine is doing the building (win-arm64 on the Surface,
          win-x64 on the desktop); NativeAOT cannot cross-compile between them. -->
     <RuntimeIdentifier>$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>

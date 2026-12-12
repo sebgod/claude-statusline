@@ -1,5 +1,9 @@
 name: build
 
+# Builds and smoke-tests the NativeAOT exe for win-x64 and win-arm64, each on its own architecture's runner
+# (NativeAOT cannot cross-compile, and the smoke test runs the exe). A push to main also makes a GitHub release
+# carrying both exes, versioned as <VersionMajorMinor from statusline.csproj>.<run number>.
+
 on:
   push:
     branches: [main]
@@ -9,9 +13,33 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: statusline.csproj
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: |
+          mm=$(sed -n 's:.*<VersionMajorMinor>\([0-9]*\.[0-9]*\)</VersionMajorMinor>.*:\1:p' statusline.csproj)
+          [ -n "$mm" ] || { echo "::error::no <VersionMajorMinor> in statusline.csproj"; exit 1; }
+          echo "version=$mm.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
   build:
-    # NativeAOT cannot cross-compile, and the exe is a Windows one: build it where it runs.
-    runs-on: windows-latest
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            runner: windows-latest
+          - rid: win-arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    name: build (${{ matrix.rid }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -22,12 +50,46 @@ jobs:
         shell: pwsh
         run: Add-Content $env:GITHUB_PATH "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
       - name: Publish (NativeAOT)
-        run: dotnet publish -c Release
+        run: dotnet publish -c Release -p:Version=${{ needs.version.outputs.version }}
+      # The project builds for the machine it is on, so the exe must land under this leg's RID: that checks the
+      # runner really is the architecture the asset will be named for.
       - name: Smoke test
         shell: pwsh
         run: |
-          $exe = Get-ChildItem bin/Release -Recurse -Filter statusline.exe | Where-Object { $_.Directory.Name -eq 'publish' } | Select-Object -First 1
-          if (-not $exe) { throw 'no published statusline.exe' }
+          $exe = Get-Item "bin/Release/net10.0/${{ matrix.rid }}/publish/statusline.exe" -ErrorAction SilentlyContinue
+          if (-not $exe) { throw 'no statusline.exe published for ${{ matrix.rid }}' }
           $out = '{"workspace":{"current_dir":"C:/x/repo"},"model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":40}}' | & $exe.FullName
           Write-Host $out
           if ($out -notmatch 'Opus 5.5') { throw 'the model segment is missing from the output' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe.FullName "dist/statusline-${{ matrix.rid }}.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: statusline-${{ matrix.rid }}
+          path: dist/statusline-${{ matrix.rid }}.exe
+          if-no-files-found: error
+          retention-days: 5
+
+  release:
+    needs: [version, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # By pattern, never the whole run: only the two exes go into the release.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: statusline-win-*
+          merge-multiple: true
+          path: dist
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          [ -f statusline-win-x64.exe ] && [ -f statusline-win-arm64.exe ] || { ls -l; echo "::error::an exe is missing"; exit 1; }
+          sha256sum statusline-win-x64.exe statusline-win-arm64.exe > SHA256SUMS
+          gh release create "v$VERSION" statusline-win-x64.exe statusline-win-arm64.exe SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
