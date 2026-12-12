@@ -61,6 +61,7 @@ const string EffortTrack = "48;5;238";   // the one-cell effort form's backgroun
 const string Gray = "38;5;245";        // light gray: a watermark tier for metadata, not data
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
+const string PrCachePrefix = "claude-sl-pr-";   // the PR cache files in TEMP: <prefix><hash of repo and branch>.json, and its .at stamp
 const int RefreshTimeoutMs = 30_000; // the longest a background refresh waits on gh before killing it
 const int UsageBarCells = 10;   // every usage bar (💬, ⏳, 📅) is this wide, one size for all three: a cell is 10% and a quarter 2.5%, so it reads as a ruler
 const int RenderBudgetMs = 10_000;   // the longest a render may live, whatever it waits on (stdin, git, a cold gh fetch)
@@ -133,6 +134,7 @@ using (doc)
     // the status line's dominant cost). A null result means "not a git repo".
     string? branch = null;
     string? originUrl = null;
+    string? commonGitDir = null;   // where the repo's config and remote refs live (see CommonGitDir)
     string branchSeg = "";
     string? statusV2 = cwd.Length > 0 ? Git(cwd, "status", "--porcelain=v2", "--branch") : null;
     if (statusV2 is not null)
@@ -192,11 +194,12 @@ using (doc)
             bool dirty = (ia + im + id + wm + wd + ut + cf) > 0;
             string col = (ahead > 0 && behind > 0) ? "31" : dirty ? "33" : "32";
             // Repo origin → GitHub web base, used for the branch-name link and the
-            // PR cache key (also the "has a remote" check). Replaces a separate
-            // rev-parse --show-toplevel, so this adds no extra git spawn. The branch
+            // PR cache key (also the "has a remote" check). Read from the repo's
+            // config file, so it costs no git spawn (see OriginUrl). The branch
             // NAME links to the GitHub branch page; the ahead/behind + dirty suffix
             // stays outside the link.
-            originUrl = NullIfEmpty(Git(cwd, "config", "--get", "remote.origin.url"));
+            commonGitDir = CommonGitDir(cwd);
+            originUrl = OriginUrl(cwd, commonGitDir);
             string? ghBase = GitHubBase(originUrl);
             string branchText = Color(col, branch);
             if (ghBase is not null) { branchText = Osc8($"{ghBase}/tree/{branch}", branchText); }
@@ -208,14 +211,16 @@ using (doc)
     // --- GitHub PR for this branch (cached; refreshed in the background) ---
     // #<number> as an OSC 8 link to the PR, coloured by the CI rollup
     // (green=pass, yellow=pending, red=fail, grey=no checks).
-    if (originUrl is not null && branch is not null)
+    // Not on the remote's default branch (origin/HEAD, see DefaultBranch): it has no PR of its own, and looking for one
+    // started a gh every 90 s that found nothing.
+    if (originUrl is not null && branch is not null && !(commonGitDir is not null && DefaultBranch(commonGitDir) == branch))
     {
         // PR lookup is network-bound (~1-2s round-trip to api.github.com, variable),
         // so it NEVER blocks the render: show whatever's cached now and refresh in the
         // background when the entry is missing/stale. The number appears one repaint
         // after a branch is first seen — acceptable, since a synchronous fetch would
         // stall the prompt by that whole ~1-2s on every newly-seen branch.
-        string cache = CachePath(originUrl);
+        string cache = CachePath(originUrl, branch);
         var cached = ReadCache(cache);
         bool needRefresh = cached is null || cached.Value.branch != branch
             || (now - cached.Value.ts) >= PrTtlSeconds;
@@ -961,12 +966,131 @@ static ((string Full, string Narrow)? Five, (string Full, string Narrow)? Week) 
     return (fiveSeg, weekSeg);
 }
 
-/// <summary>Per-repo PR cache path (keyed by a short hash of the repo identity — the
-/// remote origin URL).</summary>
-static string CachePath(string repoKey)
+/// <summary>The PR cache file for one branch of one repo, named by a short hash of the two (the remote origin URL and the
+/// branch). Keyed by the repo alone, sessions on two branches of one repo (a flight's worktree beside its main checkout) shared
+/// one file: each refresh wrote its own branch over the other's, so each render found the other branch's entry, showed no PR
+/// and spawned another refresh. <see cref="SweepPrCache"/> takes away the files of branches no longer rendered.</summary>
+static string CachePath(string originUrl, string branch)
 {
-    string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(repoKey)))[..12];
-    return Path.Combine(Path.GetTempPath(), $"claude-sl-pr-{hash}.json");
+    string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(originUrl + "\n" + branch)))[..12];
+    return Path.Combine(Path.GetTempPath(), $"{PrCachePrefix}{hash}.json");
+}
+
+/// <summary>Delete the PR cache files (with their spawn stamps and any temp file a failed write left) that nothing has touched
+/// in a week. Keyed by branch, one is left behind for every branch that was merged and deleted. Run by the background refresh,
+/// never by a render; never throws.</summary>
+static void SweepPrCache()
+{
+    try
+    {
+        var cutoff = DateTime.UtcNow.AddDays(-7);
+        foreach (var f in new DirectoryInfo(Path.GetTempPath()).EnumerateFiles(PrCachePrefix + "*"))
+        {
+            try { if (f.LastWriteTimeUtc < cutoff) { f.Delete(); } } catch { }
+        }
+    }
+    catch { }
+}
+
+/// <summary>The git dir that holds the config and the remote refs of the checkout containing <paramref name="dir"/>, found from
+/// files alone, so no git is started. Walks up to the nearest <c>.git</c>: in a main checkout that is the git dir; in a linked
+/// worktree or a submodule it is a file, "gitdir: &lt;path&gt;", naming it. A linked worktree's git dir names the main checkout's
+/// in its <c>commondir</c> file, relative to itself, and that one holds <c>config</c> and <c>refs/remotes</c> (pilot's GitLayout
+/// reads a checkout the same way). Null when the files do not say (GIT_DIR, a half-made repo, an unreadable file): ask git.</summary>
+static string? CommonGitDir(string dir)
+{
+    try
+    {
+        for (string? d = Path.GetFullPath(dir); d is not null; d = Path.GetDirectoryName(d))
+        {
+            string dotGit = Path.Combine(d, ".git");
+            string gitDir;
+            if (Directory.Exists(dotGit)) { gitDir = dotGit; }
+            else if (File.Exists(dotGit))
+            {
+                string? line = File.ReadLines(dotGit).FirstOrDefault(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+                if (line is null) { return null; }
+                gitDir = Path.GetFullPath(line["gitdir:".Length..].Trim(), d);
+            }
+            else { continue; }
+            if (!File.Exists(Path.Combine(gitDir, "HEAD"))) { return null; }
+            string commonFile = Path.Combine(gitDir, "commondir");
+            string common = File.Exists(commonFile) ? Path.GetFullPath(File.ReadAllText(commonFile).Trim(), gitDir) : gitDir;
+            return Directory.Exists(common) ? common : null;
+        }
+    }
+    catch { }
+    return null;
+}
+
+/// <summary>remote.origin.url of the checkout at <paramref name="dir"/>, or null for none. Read from the config file in its
+/// <paramref name="commonGitDir"/> (<see cref="CommonGitDir"/>) when that was found, so it costs no process: a git spawn is the
+/// status line's dominant cost, and this one ran on every repaint. Only when the files did not say is git asked.</summary>
+static string? OriginUrl(string dir, string? commonGitDir)
+    => commonGitDir is not null ? OriginUrlIn(Path.Combine(commonGitDir, "config"))
+        : NullIfEmpty(Git(dir, "config", "--get", "remote.origin.url"));
+
+/// <summary>remote.origin.url from one git config file, as <c>git config --get</c> gives it (the last when there are several),
+/// or null. Reads what git writes: a <c>[remote "origin"]</c> section (or the old <c>[remote.origin]</c>), a <c>url</c> key (not
+/// <c>pushurl</c>), its value with quotes, escapes and a trailing <c>#</c> or <c>;</c> comment taken off. A url set only through
+/// an <c>[include]</c> is not seen.</summary>
+static string? OriginUrlIn(string configPath)
+{
+    try
+    {
+        string? url = null;
+        bool inOrigin = false;
+        foreach (string raw in File.ReadLines(configPath))
+        {
+            string line = raw.Trim();
+            if (line.StartsWith('['))
+            {
+                // A section's name is case-insensitive, a quoted subsection's ("origin") is not.
+                int close = line.IndexOf(']');
+                string header = close > 0 ? line[1..close].Trim() : "";
+                inOrigin = (header.Length > 6 && header[..6].Equals("remote", StringComparison.OrdinalIgnoreCase) && header[6..].Trim() == "\"origin\"")
+                    || header.Equals("remote.origin", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+            int eq = line.IndexOf('=');
+            if (inOrigin && eq > 0 && line[..eq].Trim().Equals("url", StringComparison.OrdinalIgnoreCase)) { url = ConfigValue(line[(eq + 1)..]); }
+        }
+        return NullIfEmpty(url);
+    }
+    catch { return null; }
+}
+
+/// <summary>A git config value as git reads it: <c>"</c> quotes and unquotes, a <c>#</c> or <c>;</c> outside quotes starts a comment,
+/// a backslash escapes the next character (<c>\n</c>, <c>\t</c>, <c>\b</c> as in C), and the ends are trimmed.</summary>
+static string ConfigValue(string text)
+{
+    var sb = new StringBuilder();
+    bool quoted = false;
+    for (int i = 0; i < text.Length; i++)
+    {
+        char c = text[i];
+        if (c == '"') { quoted = !quoted; continue; }
+        if (!quoted && c is '#' or ';') { break; }
+        if (c == '\\' && i + 1 < text.Length) { c = text[++i] switch { 'n' => '\n', 't' => '\t', 'b' => '\b', char e => e }; }
+        sb.Append(c);
+    }
+    return sb.ToString().Trim();
+}
+
+/// <summary>The remote's default branch, as <c>refs/remotes/origin/HEAD</c> in <paramref name="commonGitDir"/> names it
+/// ("ref: refs/remotes/origin/main" is main), or null when there is none to read: a clone writes it, a remote added by hand has
+/// none until <c>git remote set-head origin --auto</c>. A symbolic ref is never packed, so the loose file is the only place it can
+/// be (a reftable repo has none, and gets null).</summary>
+static string? DefaultBranch(string commonGitDir)
+{
+    const string Prefix = "ref: refs/remotes/origin/";
+    try
+    {
+        string head = Path.Combine(commonGitDir, "refs", "remotes", "origin", "HEAD");
+        string text = File.Exists(head) ? File.ReadAllText(head).Trim() : "";
+        return text.StartsWith(Prefix, StringComparison.Ordinal) && text.Length > Prefix.Length ? text[Prefix.Length..] : null;
+    }
+    catch { return null; }
 }
 
 /// <summary>Map a git remote URL to its GitHub web base (<c>https://github.com/owner/repo</c>),
@@ -1059,7 +1183,7 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
         psi.Environment["GH_PROMPT_DISABLED"] = "1";
         // gh is told its repo and run from TEMP, not from the repo folder: a gh that hangs in the kernel (three were found unkillable on
         // 2026-11-09, one of them this call) then pins no worktree. With no GitHub origin it falls back to the folder, as before.
-        if (GitHubBase(Git(repoDir, "config", "--get", "remote.origin.url")) is { } web)
+        if (GitHubBase(OriginUrl(repoDir, CommonGitDir(repoDir))) is { } web)
         {
             psi.Environment["GH_REPO"] = web["https://github.com/".Length..];
             psi.WorkingDirectory = Path.GetTempPath();
@@ -1131,6 +1255,7 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
         File.Move(tmp, cache, overwrite: true);
     }
     catch { }
+    SweepPrCache();
     return 0;
 }
 

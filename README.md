@@ -8,7 +8,7 @@ What it shows, left to right:
 
 - the folder, as a clickable `file://` link
 - the git branch, linked to GitHub, and the branch's PR coloured by its checks (from `gh`, fetched in the
-  background and cached, so the line never waits on the network)
+  background and cached per branch, so the line never waits on the network; not looked up on the default branch)
 - the model, and its `/effort` level as a five-bar meter, `▁▃▅▇░` at xhigh
 - 💬 the context window: a bar with its %, and a `┃` where auto-compact runs
 - 🔥 peak hours or 💤 off-peak, with the time to the next change
