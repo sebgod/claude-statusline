@@ -25,23 +25,20 @@ A line too wide for the terminal gives way in steps before anything is cut: the 
 
 Every push to `main` makes a [release](https://github.com/sebgod/claude-statusline/releases/latest) with the
 NativeAOT exe for both Windows architectures, `statusline-win-x64.exe` and `statusline-win-arm64.exe`, built and
-smoke-tested on a runner of that architecture, with their `SHA256SUMS`. To use one as it is (pick your
-architecture):
-
-```bash
-mkdir -p ~/.claude/statusline/bin
-gh release download -R sebgod/claude-statusline -p statusline-win-x64.exe -O ~/.claude/statusline/bin/statusline.exe --clobber
-```
-
-To build it yourself, or to change it, clone it instead. That needs the .NET 10 SDK and, on Windows, Visual
-Studio's C++ build tools (NativeAOT links with MSVC), plus git:
+smoke-tested on a runner of that architecture, with their `SHA256SUMS`. Clone the repo, then install the
+latest release's exe for this machine:
 
 ```bash
 git clone https://github.com/sebgod/claude-statusline ~/.claude/statusline
-~/.claude/statusline/update.sh
+~/.claude/statusline/update.sh --release
 ```
 
-Either way `gh`, signed in, feeds the PR segment. Then point Claude Code at the exe in `~/.claude/settings.json`:
+`--release` takes the machine's own architecture from the registry (Git Bash may run as x64 on an arm64 machine),
+checks the download against `SHA256SUMS` and needs only `curl`. Run it again to update; it says so when the exe is
+already the latest. To build the exe from the checkout instead, run `./update.sh` with no argument: that needs the
+.NET 10 SDK and, on Windows, Visual Studio's C++ build tools (NativeAOT links with MSVC).
+
+`gh`, signed in, feeds the PR segment. Then point Claude Code at the exe in `~/.claude/settings.json`:
 
 ```json
 "statusLine": {
@@ -54,8 +51,8 @@ Either way `gh`, signed in, feeds the PR segment. Then point Claude Code at the 
 ## Changing it
 
 Edit `Statusline.cs` and run `./update.sh`. It publishes the exe and swaps it into `bin/statusline.exe`, retrying
-for a few seconds while Claude Code has the old one open. Then commit and push as usual; on another machine,
-pull and run `./update.sh` there.
+for a few seconds while Claude Code has the old one open. Then commit and push as usual; once the push has made
+its release, another machine takes it with `./update.sh --release`.
 
 Written for and used on Windows, x64 and arm64: it reads the terminal's width through `CONOUT$` (with
 [Console.Lib](https://github.com/SharpAstro/Console.Lib)'s `ConsoleSize`) and runs `gh` in a job that ends with it. Its history up to 2026-12-12 comes from the
