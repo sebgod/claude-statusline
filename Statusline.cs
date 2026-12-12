@@ -35,7 +35,8 @@ using ConsoleSize = Console.Lib.ConsoleSize;
 //          Max lights the scale in a brighter shade of the model's colour
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it (Console.Lib's CellMeter): the used share
 //               filled to a quarter of a cell (a half quarter rounds up: 1.25 % is one quarter), a ░ track, and a ┃
-//               where an even pace would be by now. The ┃ is white on the fill and the bar's colour on the track. Fill
+//               where an even pace would be by now. The ┃ is white on the fill and the bar's colour on the track (white
+//               on a Campbell yellow fill is only about 2.3:1, below the 4.5:1 the % gets: the marker is a mark, not text). Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
 //               The used % is always written: on the fill where it has room, else on the track. Its colour is
@@ -652,13 +653,30 @@ static string UsageMeter(double usedPct, double? pace, string col, int cells)
     if (pace is double p)
     {
         int cell = (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1);
-        markOnFill = Math.Round(fraction * cells * 4, MidpointRounding.AwayFromZero) - cell * 4 >= 2;
+        markOnFill = MarkerOnFill(fraction, cells, cell);
     }
     var viewport = new LineViewport(cells, alarm ? ColorMode.TrueColor : ColorMode.Sgr16, UsagePalette.Value.Value);
     CellMeter.Paint(viewport, new Rect<int>(0, 0, cells, 1), fraction, pace, new VtStyle(colour, default), new VtStyle(default, colour),
         markOnFill ? new VtStyle(new RGBAColor32(0xFF, 0xFF, 0xFF, 0xFF), default) : default,
         $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%", new VtStyle(new RGBAColor32(0, 0, 0, 0xFF), default), CellMeterTrack.Shade);
-    return viewport.ToString();
+    return MergeSgrRuns(viewport.ToString());
+}
+
+/// <summary>Whether the marker's <paramref name="cell"/> lies on the fill. This is CellMeter's own rule (the fill is drawn to
+/// a quarter of a cell, a half quarter rounding up, and a cell with two or more quarters filled counts as fill), kept in this one
+/// place because CellMeter exposes no query for it; if the library grows one, this goes.</summary>
+static bool MarkerOnFill(double fraction, int cells, int cell)
+    => Math.Round(fraction * cells * 4, MidpointRounding.AwayFromZero) - cell * 4 >= 2;
+
+/// <summary>CellMeter's line carries one SGR escape per cell; this folds a run of cells in one colour back into one escape,
+/// as the old UsageBar wrote it. A repeated escape that follows only text (with or without a reset in between) is dropped,
+/// which cannot change what is drawn.</summary>
+static string MergeSgrRuns(string s)
+{
+    var again = new System.Text.RegularExpressions.Regex(@"(\x1b\[[0-9;]*m)([^\x1b]*?)(?:\x1b\[0m)?\1");
+    string prev;
+    do { prev = s; s = again.Replace(s, "$1$2"); } while (s != prev);
+    return s;
 }
 
 /// <summary>An effort level's place on <see cref="EffortScale"/>: 1 for low up to 5 for max, 0 for a level it
