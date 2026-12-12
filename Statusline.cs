@@ -590,8 +590,11 @@ static (string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long win
 /// and a ┃ on its own cell where an even pace would be by now (<paramref name="pace"/>, 0 to 1; none
 /// when null). Fill and track both take the severity colour <paramref name="col"/>, as the context
 /// meter's █░░░ does; they differ by glyph, so the share never rests on colour alone. The ┃ says where
-/// the pace is by its place: on the track it is bold in the terminal's own foreground; on the fill (at
-/// least half a cell of it) it is in reverse video, a notch cut through the coloured cell, so the fill
+/// the pace is by its place: on the track it is in the bar's own colour, a solid stroke among the
+/// dotted ░, so it belongs to the bar and is told from the line's | separators, which share the
+/// terminal's foreground and which a ┃ in that foreground on the last cell read as part of (2026-12-12,
+/// dark mode). Not bold: Windows Terminal draws a bold basic colour as its bright variant, and One Half
+/// Light's bright green and yellow are too pale to see on white; on the fill (at least half a cell of it) it is in reverse video, a notch cut through the coloured cell, so the fill
 /// keeps its colour under the marker and the notch reads in a dark and a light theme alike. It stays
 /// inside the bar at 0 and at 1. Block characters, not emoji: emoji ignore ANSI SGR.
 /// The cell where the fill ends is a shade, ▓ ▒ ░ for three, two and one quarter, not an eighth block
@@ -611,23 +614,30 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
     // with the fill as the foreground and pure black (256-colour 16, which no theme remaps and bold never brightens)
     // as the background. Measured: 5.6 to 8.0:1 on every fill in Campbell and One Half Light, but 3.5:1 on Campbell's
     // red, which no single colour fixes without knowing the theme (white is 6.1:1 there and 2.6:1 on yellow).
-    // A label the fill has no room for goes on the track instead, just past the fill (or just past a marker there), in
-    // the fill's colour as the rest of the line's text is, and never on the first cell: with no fill before it, a label
-    // there read as a caption in front of a shorter bar (2026-12-12, "💬0%░░░░░░░░"), so at least one cell of bar comes
-    // first. It is not drawn on the fill's colour as a fill label is: two coloured cells at 0 % would read as 20 %
-    // used. The label takes the first of these spans that holds it whole without covering the marker.
+    // A label the fill has no room for goes on the track instead, in the fill's colour as the rest of the line's text
+    // is, with one cell of ░ track between it and the fill (or a marker there), so it reads as sitting in the track:
+    // a terminal cell holds one glyph, so a digit cannot be drawn over the ░ pattern itself, and a label pressed
+    // against the fill or the ┃ read as a caption beside the bar (2026-12-12, "💬0%░░░░░░░░" and "⏳┃4%░░░░░░░"). It
+    // is not drawn on the fill's colour as a fill label is: two coloured cells at 0 % would read as 20 % used. The
+    // label never covers the marker.
     string label = $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%";
     int trackAt = full + (part > 0 ? 1 : 0);
-    (int From, int To, bool Fill)[] spans =
-        [(0, full, true), (mark + 1, full, true), (Math.Max(trackAt, 1), cells, false), (Math.Max(Math.Max(mark + 1, trackAt), 1), cells, false)];
     int labelAt = -1;
     bool labelOnFill = false;
-    foreach (var (from, to, fill) in spans)
+    foreach (int from in new[] { 0, mark + 1 })
     {
-        if (from < 0 || from + label.Length > to || (mark >= from && mark < from + label.Length)) { continue; }
-        labelAt = from;
-        labelOnFill = fill;
-        break;
+        if (from >= 0 && from + label.Length <= full && (mark < from || mark >= from + label.Length)) { labelAt = from; labelOnFill = true; break; }
+    }
+    // On the track: the first place whose cell before is plain ░ (not the fill, its shaded edge or the marker). Where
+    // none has room (two cells full and the marker on the 7th: 22 to 28 %), the first place clear of the marker
+    // instead, touching what is before it: the number is worth more than the gap.
+    for (int from = trackAt + 1; labelAt < 0 && from + label.Length <= cells; from++)
+    {
+        if (from - 1 != mark && (mark < from || mark >= from + label.Length)) { labelAt = from; }
+    }
+    for (int from = Math.Max(trackAt, 1); labelAt < 0 && from + label.Length <= cells; from++)
+    {
+        if (mark < from || mark >= from + label.Length) { labelAt = from; }
     }
 
     // Cells of one colour are run together, so the bar costs one escape per run, not per cell.
@@ -636,7 +646,7 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
     string? runCode = null;
     for (int i = 0; i < cells; i++)
     {
-        var (glyph, code) = i == mark ? ('┃', markOnFill ? $"{col};7" : "1")
+        var (glyph, code) = i == mark ? ('┃', markOnFill ? $"{col};7" : col)
             : labelAt >= 0 && i >= labelAt && i < labelAt + label.Length ? (label[i - labelAt], labelOnFill ? $"{col};48;5;16;7" : col)
             : i < full ? ('█', col)
             : i == full && part > 0 ? (shades[part], col)
