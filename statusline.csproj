@@ -28,8 +28,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- SharpAstro's terminal library: ConsoleSize for the terminal width (the CONOUT$ read this file used to
-         do itself), and it now also draws the usage bars (CellMeter) with the tab's palette (TerminalPalette). Floats within its minor, as the SharpAstro consumers pin it. -->
+    <!-- SharpAstro's terminal library: ConsoleSize for the terminal width, and CellMeter / LineViewport / TerminalPalette for the
+         usage bars (5.52 is the first release with them), so the pin is a floor for the bars as well. Pinned exactly, as the SharpAstro consumers do. -->
     <PackageReference Include="Console.Lib" Version="5.52.3531" />
   </ItemGroup>
 
