@@ -25,9 +25,10 @@ using System.Text.Json;
 // Anything whose severity must be readable as colour has to be text.
 //   💬██20%░┃░░░  context window: the same bar, as wide, with its % always written (on the track when
 //               the fill has no room), and its ┃ where auto-compact runs
-//   ▁▃▅▇█  effort meter, low / medium / high / xhigh / max: the whole scale, lit in the model's
-//          colour up to the level and dim grey past it (xhigh: ▁▃▅▇ lit, █ dim), where the line
-//          has room; else one cell, its fill's height the level, on a dark grey track (xhigh: ▇).
+//   ▁▃▅▇░  effort meter, low / medium / high / xhigh / max: the scale's bars up to the level, then
+//          a ░ track cell per level not reached, all in the model's colour (low ▁░░░░, xhigh ▁▃▅▇░,
+//          max ▁▃▅▇█), where the line has room; else one cell, its fill's height the level, on a
+//          dark grey track (xhigh: ▇).
 //          Max lights the scale in a brighter shade of the model's colour
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
 //               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
@@ -47,7 +48,6 @@ const char ESC = (char)27;   // ANSI/OSC escape
 const string HotPink = "38;5;198;1";   // bold hot-pink: Fable's colour AND the alarm tier past red
 const string HotPinkBright = "38;5;205;1";   // Fable's colour one step lighter: its effort bar at max
 const string EffortScale = "▁▃▅▇█";   // the effort meter's bars: low, medium, high, xhigh, max
-const string EffortOff = "38;5;240";   // an effort bar not reached (#585858): dim on dark and light themes, never mistaken for lit
 const string EffortTrack = "48;5;238";   // the one-cell effort form's background (#444444): its scale's empty part, visible on dark and light themes
 const string Gray = "38;5;245";        // light gray: a watermark tier for metadata, not data
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
@@ -226,7 +226,7 @@ using (doc)
     }
 
     // --- model (magenta), with the current /effort level when the model reports one: a five-bar
-    //     meter where the line has room, e.g. "Opus 5 ▁▃▅▇█" with the last bar dim at xhigh
+    //     meter where the line has room, e.g. "Opus 5 ▁▃▅▇░" at xhigh
     //     (EffortMeter), else one cell on a track, "Opus 5 ▇" (EffortCell). Fable gets bright bold magenta instead, so the
     //     one model whose name doesn't say which tier it is announces itself. Blink
     //     (SGR 5) was tried first and CANNOT work here: Claude Code parses the status
@@ -704,18 +704,19 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
 static int EffortRank(string level)
     => level.ToLowerInvariant() switch { "low" => 1, "medium" => 2, "high" => 3, "xhigh" => 4, "max" => 5, _ => 0 };
 
-/// <summary>The effort level drawn as the whole scale <see cref="EffortScale"/>, a signal meter: the bars up to
-/// the level lit in <paramref name="lit"/>, the rest in <see cref="EffortOff"/>, so low is ▁ lit and ▃▅▇█ dim, and
-/// max all five lit. The wide form, five columns: the line uses it when it has the room, and
-/// <see cref="EffortCell"/> when it does not. No terminal glyph draws a dashed partial block, so "not reached" is
-/// a dim grey. An unrecognised level falls back to its own text in parens, so a level added later renders as
-/// itself rather than vanishing.</summary>
+/// <summary>The effort level drawn as a five-cell meter on <see cref="EffortScale"/>: the bars up to the level,
+/// then a ░ track cell for each level not reached, all in <paramref name="lit"/>, so low is ▁░░░░, xhigh ▁▃▅▇░
+/// and max ▁▃▅▇█. The track is the usage bars' own: fill and track in one colour, told apart by the glyph, and
+/// a ░ lights a fraction of its cell, so it reads dimmer than a bar on any theme. A fixed grey for the levels
+/// not reached was tried first and measured as bright as the lit magenta on Campbell (1.13:1) and on One Half
+/// Light (1.16:1), and no one grey is darker than the bars on a dark theme and lighter on a light one
+/// (2026-12-12). The wide form, five columns: the line uses it when it has the room, and
+/// <see cref="EffortCell"/> when it does not. An unrecognised level falls back to its own text in parens, so a
+/// level added later renders as itself rather than vanishing.</summary>
 static string EffortMeter(string level, string lit)
 {
     int rank = EffortRank(level);
-    if (rank == 0) { return Color(lit, $"({level})"); }
-    string meter = Color(lit, EffortScale[..rank]);
-    return rank < EffortScale.Length ? meter + Color(EffortOff, EffortScale[rank..]) : meter;
+    return rank == 0 ? Color(lit, $"({level})") : Color(lit, EffortScale[..rank] + new string('░', EffortScale.Length - rank));
 }
 
 /// <summary>The effort level as one cell of <see cref="EffortScale"/>, its fill's height the level, drawn on
