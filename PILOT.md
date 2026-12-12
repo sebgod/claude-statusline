@@ -12,8 +12,8 @@ briefs, so it stays short. `README.md` says what the status line shows and how i
 - The repo is one NativeAOT console exe for Windows (x64 and arm64): `Statusline.cs` (the render, and the background
   `--refresh-pr` and `--self-update` modes) and `SelfUpdate.cs`. Its libraries come from nuget.org, pinned exactly in
   `statusline.csproj` (Console.Lib); there is no sibling switch, so a plane restores the packages, as CI does. A change a
-  library needs is its own flight in that repo (SharpAstro/Console.Lib, SharpAstro/Node.Lib), taken here by a pin bump
-  once it is published.
+  library needs is its own flight in that repo (SharpAstro/Console.Lib today; SharpAstro/Node.Lib is the library the coming gh fallback flight will bring in), taken
+  here by a pin bump once it is published.
 - **The live status line is not yours.** Every Claude Code session on the machine runs
   `~/.claude/statusline/bin/statusline.exe`. Never run `update.sh` (it publishes and swaps that exe), never write under
   `~/.claude/statusline`, and never build with `-p:Version`: a build numbered `1.0.<run>` is a release build, which checks
@@ -23,15 +23,16 @@ briefs, so it stays short. `README.md` says what the status line shows and how i
   payload whose `current_dir` is a GitHub repo on a branch other than its default starts a background `gh` (network, a
   GraphQL point): point it at a scratch folder unless the PR segment is what the change is about.
 - Never wait with a job that sleeps or polls: use `pilot leg wait --for-file <path>` and end the turn. A build here takes
-  seconds and a render less; anything long goes through `pilot run -- <command>`.
+  seconds and a render less, but the node's shell hook treats any `dotnet build` in your own shell as long, so a build
+  goes through `pilot run -- <command>` like anything else long.
 
 ## Build and check
 
 Run from the repo root.
 
 ```bash
-dotnet build -c Release
-echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":40}}' \
+pilot run -- dotnet build -c Release
+echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":40},"rate_limits":{"five_hour":{"used_percentage":23,"resets_at":1893456000},"seven_day":{"used_percentage":41,"resets_at":1893888000}}}' \
   | CLAUDE_CONFIG_DIR=<scratch>/cfg TMP=<scratch>/tmp TEMP=<scratch>/tmp ./bin/Release/net10.0/win-x64/statusline.exe | cat -v
 ```
 
@@ -41,12 +42,16 @@ echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5
   (a parser, a cache rule) is exercised with crafted inputs, and the report lists them, as PR #6 did for git config files.
 - On an arm64 machine the exe is under `win-arm64`. NativeAOT cannot cross-compile, so each architecture is built on its own.
 - NativeAOT and `InvariantGlobalization`: no reflection. JSON is read with `JsonDocument` and written with `Utf8JsonWriter`.
-  Trim and AOT warnings (IL2xxx, IL3xxx) show only on a publish, which CI runs on every PR; read its log when a change adds
-  a package or a serializer call. A local publish needs vswhere on `PATH` (`C:\Program Files (x86)\Microsoft Visual
+  With `PublishAot=true` the trim and AOT analyzers (IL2xxx, IL3xxx) already run in a plain `dotnet build -c Release`, so
+  a serializer call is flagged there: read the build's warning list for your own code, do not leave it to CI. Only a
+  publish adds the compiler's whole-program warnings, mostly from packages such as Console.Lib; CI runs one on every PR,
+  so read its log when a change adds a package. A local publish needs vswhere on `PATH` (`C:\Program Files (x86)\Microsoft Visual
   Studio\Installer`).
 - **A render never waits on the network.** Anything network-bound runs in a background spawn of this exe and leaves a cache
   the next render reads, as the PR segment does. Every process ends by itself: the watchdog bounds a run, a child joins the
-  kill-on-close job, and nothing keeps a repo folder as its working directory (it pins worktrees against removal).
+  kill-on-close job, and neither the render nor the exe's own working directory is a repo folder (a held folder pins worktrees against
+  removal). One exception: the PR refresh runs `gh` from TEMP only when origin is a GitHub URL; with any other origin it
+  runs from the repo folder, so `gh` can hold it for up to `RefreshTimeoutMs` (30 s).
 
 ## What lands ships
 
@@ -57,9 +62,12 @@ echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5
 
 ## How a flight merges
 
-- main allows no merge commits (its ruleset requires linear history and refuses force pushes) and has no merge queue; a PR
-  lands by rebase. Take main with `git rebase origin/main`, never a merge, because a merge commit cannot be rebased onto
-  main. A rebase that hits a conflict in someone else's change is reported, not resolved by guessing.
+- main's ruleset requires linear history and refuses force pushes, and it has no merge queue. The repo also allows merge
+  and squash, so landing by rebase is the controller's choice, not enforced. A flight does not push; the controller does.
+- Before the branch is pushed, take main with `git rebase origin/main`. Once it is pushed (a review asked for changes and a
+  fix session works on it), never rebase and never force-push: take main with `git merge origin/main`, and the controller
+  pushes the fast-forward. Whether a merge commit on the branch can still land depends on how the controller lands it, so
+  keep the branch's own commits few. A conflict in someone else's change is reported, not resolved by guessing.
 - Every commit lands on main as it is, so keep a flight's commits few, each one whole and each one building.
 - A change to what the line shows (an icon, a colour, a marker, a segment, a give-way step) updates the `Statusline.cs`
   legend and `README.md` in the same commit.
