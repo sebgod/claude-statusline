@@ -49,6 +49,9 @@ jobs:
       - name: Put vswhere on PATH
         shell: pwsh
         run: Add-Content $env:GITHUB_PATH "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+      # The unit tests (tests/Statusline.Tests) on this architecture, before the publish: a failing test stops the release.
+      - name: Unit tests
+        run: dotnet test tests/Statusline.Tests/Statusline.Tests.csproj -c Release
       - name: Publish (NativeAOT)
         run: dotnet publish -c Release -p:Version=${{ needs.version.outputs.version }}
       # The project builds for the machine it is on, so the exe must land under this leg's RID: that checks the

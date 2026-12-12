@@ -28,6 +28,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The unit tests (tests/Statusline.Tests) link this project's files into their own assembly; the exe never globs them or their obj. -->
+    <Compile Remove="tests/**" />
+    <None Remove="tests/**" />
+    <Content Remove="tests/**" />
+    <EmbeddedResource Remove="tests/**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- SharpAstro's terminal library: ConsoleSize for the terminal width, and CellMeter / LineViewport / TerminalPalette for the
          usage bars (5.52 is the first release with them), so the pin is a floor for the bars as well. Pinned exactly, as the SharpAstro consumers do. -->
     <PackageReference Include="Console.Lib" Version="5.52.3531" />
