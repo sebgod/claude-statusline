@@ -7,8 +7,9 @@ repaint; the PowerShell version it replaced took about 2.7 s a refresh.
 What it shows, left to right:
 
 - the folder, as a clickable `file://` link
-- the git branch, linked to GitHub, and the branch's PR coloured by its checks (from `gh`, fetched in the
-  background and cached per branch, so the line never waits on the network; not looked up on the default branch)
+- the git branch, linked to GitHub, and the branch's PR coloured by its checks, or 🔀 and purple once it is merged
+  (🚫 and grey if it was closed without merging); from `gh`, fetched in the background and cached per branch, so the
+  line never waits on the network; not looked up on the default branch
 - the model, and its `/effort` level as a five-bar meter, `▁▃▅▇░` at xhigh
 - 💬 the context window: a bar with its %, and a `┃` where auto-compact runs
 - 🔥 peak hours or 💤 off-peak, with the time to the next change
