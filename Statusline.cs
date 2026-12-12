@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Console.Lib;
+using DIR.Lib;
 using ConsoleSize = Console.Lib.ConsoleSize;
 
 // Claude Code status line (NativeAOT). Two modes:
@@ -31,11 +33,12 @@ using ConsoleSize = Console.Lib.ConsoleSize;
 //          max ▁▃▅▇█), where the line has room; else one cell, its fill's height the level, on a
 //          dark grey track (xhigh: ▇).
 //          Max lights the scale in a brighter shade of the model's colour
-//   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
-//               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
+//   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it (Console.Lib's CellMeter): the used share
+//               filled to a quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. The ┃ is
+//               white on the fill and the bar's colour on the track. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
-//               The used % is always written: in the fill beside the icon where it has room, else on the track.
+//               The used % is always written: on the fill, in black or white by contrast, where it has room, else on the track.
 //   A line too wide for the terminal steps down before anything is cut: the effort meter to its one
 //   cell, then 📅, ⏳ and 💬 each to its % alone in the bar's colour (📅38%), measuring after each step.
 //
@@ -291,13 +294,13 @@ using (doc)
             && pctOverride is >= 1 and <= 100 ? pctOverride / 100.0 : 1.0;
         double? compactAt = window is double w && w * pctAt / size is double share && share < 0.95 ? share : null;
         giveWay.Add((StepContext, segments.Count, "💬" + UsageNumber(100.0 * used / size, col)));
-        segments.Add("💬" + UsageBar(100.0 * used / size, compactAt, col, UsageBarCells));
+        segments.Add("💬" + UsageMeter(100.0 * used / size, compactAt, col, UsageBarCells));
     }
     else if (Num(root, "context_window", "used_percentage") is double pct)
     {
         string col = pct >= 80 ? "31" : pct >= 50 ? "33" : "32";
         giveWay.Add((StepContext, segments.Count, "💬" + UsageNumber(pct, col)));
-        segments.Add("💬" + UsageBar(pct, null, col, UsageBarCells));
+        segments.Add("💬" + UsageMeter(pct, null, col, UsageBarCells));
     }
 
     // --- Peak/off-peak indicator with countdown (🔥 peak / 💤 off-peak) ---
@@ -617,90 +620,41 @@ static int ColumnBudget()
 /// <summary>Three-state burn verdict for an exhaustion projection: the SGR colour it earns, and whether
 /// the window runs dry first. Red when the projected burn empties the window BEFORE it resets, yellow
 /// when the reset only just wins (headroom under a fifth of <paramref name="window"/>), green with
-/// comfortable headroom. The usage bar's fill takes this colour (see <see cref="UsageBar"/>).</summary>
+/// comfortable headroom. The usage bar's fill takes this colour (see <see cref="UsageMeter"/>).</summary>
 static (string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long window)
 {
     if (exhaust <= resetAt) { return ("31", true); }
     return exhaust - resetAt < window / 5 ? ("33", false) : ("32", false);
 }
 
-/// <summary>A usage bar's narrow form, for a line without room for <see cref="UsageBar"/>: the used share as a
+/// <summary>A usage bar's narrow form, for a line without room for <see cref="UsageMeter"/>: the used share as a
 /// whole number and %, rounded as the bar's own label is, in the bar's severity colour <paramref name="col"/>, so
 /// green, yellow, red and the hot-pink alarm all survive the step down. The ┃ does not.</summary>
 static string UsageNumber(double usedPct, string col) => Color(col, $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%");
 
-/// <summary>A usage bar drawn the way Claude's /usage draws one: the used share as a fill rounded to a
-/// quarter of a cell, so 33% of 10 cells is not off by up to a cell; the rest as a ░ track;
-/// and a ┃ on its own cell where an even pace would be by now (<paramref name="pace"/>, 0 to 1; none
-/// when null). Fill and track both take the severity colour <paramref name="col"/>, as the context
-/// meter's █░░░ does; they differ by glyph, so the share never rests on colour alone. The ┃ says where
-/// the pace is by its place: on the track it is in the bar's own colour, a solid stroke among the
-/// dotted ░, so it belongs to the bar and is told from the line's | separators, which share the
-/// terminal's foreground and which a ┃ in that foreground on the last cell read as part of (2026-12-12,
-/// dark mode). Not bold: Windows Terminal draws a bold basic colour as its bright variant, and One Half
-/// Light's bright green and yellow are too pale to see on white; on the fill (at least half a cell of it) it is in reverse video, a notch cut through the coloured cell, so the fill
-/// keeps its colour under the marker and the notch reads in a dark and a light theme alike. It stays
-/// inside the bar at 0 and at 1. Block characters, not emoji: emoji ignore ANSI SGR.
-/// The cell where the fill ends is a shade, ▓ ▒ ░ for three, two and one quarter, not an eighth block
-/// (▏▎▍▌▋▊▉) as /usage uses: an eighth block leaves the rest of its cell as bare terminal background,
-/// which beside the dotted ░ track read as a black bar (2026-12-12). A shade fades into the track instead.</summary>
-static string UsageBar(double usedPct, double? pace, string col, int cells)
+/// <summary>A usage bar, painted by Console.Lib's <c>CellMeter</c> (the <c>Shade</c> track) into a one-line viewport: the used
+/// share as a fill, a ░ track, a ┃ where an even pace would be by now (<paramref name="pace"/>, 0 to 1; none when null) and the
+/// used % as its label, all in the severity colour <paramref name="col"/>. The library places the label, judges its contrast on
+/// the tab's real palette (<see cref="UsagePalette"/>) and shades the fill's edge. The ┃ is white on the fill and keeps the bar's
+/// colour on the track: CellMeter has one marker style for both, so it is given white only when the marker's cell lies on the fill
+/// (by the library's own rule). Severity codes 32, 33 and 31 are written as those theme slots (Sgr16). The alarm tier, hot-pink,
+/// has no slot of the 16, so its bar is painted in true colour, #FF0087, and is not bold.</summary>
+static string UsageMeter(double usedPct, double? pace, string col, int cells)
 {
-    const string shades = " ░▒▓";   // index = quarters of a cell filled; 0 is never drawn
-    int units = (int)Math.Clamp(Math.Round(usedPct / 100 * cells * 4), 0, cells * 4);
-    int full = units / 4, part = units % 4;
-    int mark = pace is double p ? (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1) : -1;
-    bool markOnFill = mark < full || (mark == full && part >= 2);
-
-    // The share as a number, on every bar (2026-12-12: at 9 cells full the bar alone could not say 90 % from 97 %, and
-    // an empty bar said nothing). Written into the fill where its whole cells have room for it, beside the window's
-    // icon, or just past the marker where the marker falls inside that span. Black on the fill colour: reverse video
-    // with the fill as the foreground and pure black (256-colour 16, which no theme remaps and bold never brightens)
-    // as the background. Measured: 5.6 to 8.0:1 on every fill in Campbell and One Half Light, but 3.5:1 on Campbell's
-    // red, which no single colour fixes without knowing the theme (white is 6.1:1 there and 2.6:1 on yellow).
-    // A label the fill has no room for goes on the track instead, in the fill's colour as the rest of the line's text
-    // is, with one cell of ░ track between it and the fill (or a marker there), so it reads as sitting in the track:
-    // a terminal cell holds one glyph, so a digit cannot be drawn over the ░ pattern itself, and a label pressed
-    // against the fill or the ┃ read as a caption beside the bar (2026-12-12, "💬0%░░░░░░░░" and "⏳┃4%░░░░░░░"). It
-    // is not drawn on the fill's colour as a fill label is: two coloured cells at 0 % would read as 20 % used. The
-    // label never covers the marker.
-    string label = $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%";
-    int trackAt = full + (part > 0 ? 1 : 0);
-    int labelAt = -1;
-    bool labelOnFill = false;
-    foreach (int from in new[] { 0, mark + 1 })
+    bool alarm = col == HotPink;
+    var colour = col switch { "32" => SgrColor.Green.ToRgba(), "33" => SgrColor.Yellow.ToRgba(), "31" => SgrColor.Red.ToRgba(), _ => new RGBAColor32(0xFF, 0x00, 0x87, 0xFF) };
+    double fraction = Math.Clamp(usedPct, 0, 100) / 100;
+    bool markOnFill = false;
+    if (pace is double p)
     {
-        if (from >= 0 && from + label.Length <= full && (mark < from || mark >= from + label.Length)) { labelAt = from; labelOnFill = true; break; }
+        int cell = (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1);
+        markOnFill = Math.Round(fraction * cells * 4, MidpointRounding.AwayFromZero) - cell * 4 >= 2;
     }
-    // On the track: the first place whose cell before is plain ░ (not the fill, its shaded edge or the marker). Where
-    // none has room (two cells full and the marker on the 7th: 22 to 28 %), the first place clear of the marker
-    // instead, touching what is before it: the number is worth more than the gap.
-    for (int from = trackAt + 1; labelAt < 0 && from + label.Length <= cells; from++)
-    {
-        if (from - 1 != mark && (mark < from || mark >= from + label.Length)) { labelAt = from; }
-    }
-    for (int from = Math.Max(trackAt, 1); labelAt < 0 && from + label.Length <= cells; from++)
-    {
-        if (mark < from || mark >= from + label.Length) { labelAt = from; }
-    }
-
-    // Cells of one colour are run together, so the bar costs one escape per run, not per cell.
-    var bar = new StringBuilder();
-    var run = new StringBuilder();
-    string? runCode = null;
-    for (int i = 0; i < cells; i++)
-    {
-        var (glyph, code) = i == mark ? ('┃', markOnFill ? $"{col};7" : col)
-            : labelAt >= 0 && i >= labelAt && i < labelAt + label.Length ? (label[i - labelAt], labelOnFill ? $"{col};48;5;16;7" : col)
-            : i < full ? ('█', col)
-            : i == full && part > 0 ? (shades[part], col)
-            : ('░', col);
-        if (code != runCode && run.Length > 0) { bar.Append(Color(runCode!, run.ToString())); run.Clear(); }
-        runCode = code;
-        run.Append(glyph);
-    }
-    if (run.Length > 0) { bar.Append(Color(runCode!, run.ToString())); }
-    return bar.ToString();
+    var viewport = new LineViewport(cells, alarm ? ColorMode.TrueColor : ColorMode.Sgr16, UsagePalette.Value.Value);
+    CellMeter.Paint(viewport, new Rect<int>(0, 0, cells, 1), fraction, pace, new VtStyle(colour, default), new VtStyle(default, colour),
+        markOnFill ? new VtStyle(new RGBAColor32(0xFF, 0xFF, 0xFF, 0xFF), default) : default,
+        $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%", new VtStyle(new RGBAColor32(0, 0, 0, 0xFF), default), CellMeterTrack.Shade);
+    return viewport.ToString();
 }
 
 /// <summary>An effort level's place on <see cref="EffortScale"/>: 1 for low up to 5 for max, 0 for a level it
@@ -912,7 +866,7 @@ static long ProjectExhaustLinear(long start, long now, double usedPct)
 /// Each comes in two forms. Full reads "&lt;window&gt;&lt;usage bar&gt; 🔄&lt;resets-at&gt;"; Narrow, for a line
 /// without room for the bar, has the used % in the bar's colour in its place (<see cref="UsageNumber"/>) and keeps
 /// the 🔄. In the full form the bar (see
-/// <see cref="UsageBar"/>, which always writes the used %) stands in for the projected dry-at time it replaced. Its ┃ is
+/// <see cref="UsageMeter"/>, which always writes the used %) stands in for the projected dry-at time it replaced. Its ┃ is
 /// the even pace by the same model as the exhaustion projection that colours it (wall clock for 5h,
 /// working hours for 7d), so fill past the ┃ and a red fill always agree.</summary>
 static ((string Full, string Narrow)? Five, (string Full, string Narrow)? Week) RateSegments(JsonElement root, long now)
@@ -950,7 +904,7 @@ static ((string Full, string Narrow)? Five, (string Full, string Narrow)? Week) 
         // green, so a high percentage still surfaces it even when the projection is suppressed (< 10%
         // used, or no reset in the payload).
         string reset = rst is long r5b && col != "32" ? " 🔄" + FmtTime(r5b, "HH:mm") : "";
-        fiveSeg = ("⏳" + UsageBar(fiveWp, pace, col, UsageBarCells) + reset, "⏳" + UsageNumber(fiveWp, col) + reset);
+        fiveSeg = ("⏳" + UsageMeter(fiveWp, pace, col, UsageBarCells) + reset, "⏳" + UsageNumber(fiveWp, col) + reset);
     }
 
     if (UsedPct(root, "seven_day") is double weekWp)
@@ -979,7 +933,7 @@ static ((string Full, string Narrow)? Five, (string Full, string Narrow)? Week) 
         string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 || tight ? "33" : "32";
         // Same rule as the 5h window above: hidden while comfortably green, shown the moment it matters.
         string reset = rst is long rwb && col != "32" ? " 🔄" + FmtTime(rwb, "ddd HH:mm") : "";
-        weekSeg = ("📅" + UsageBar(weekWp, pace, col, UsageBarCells) + reset, "📅" + UsageNumber(weekWp, col) + reset);
+        weekSeg = ("📅" + UsageMeter(weekWp, pace, col, UsageBarCells) + reset, "📅" + UsageNumber(weekWp, col) + reset);
     }
 
     return (fiveSeg, weekSeg);
@@ -1244,4 +1198,10 @@ internal static class KillOnExitJob
         }
         catch { }
     }
+}
+
+/// <summary>The palette of the terminal this runs in, read once, and only when a bar is drawn.</summary>
+internal static class UsagePalette
+{
+    public static readonly Lazy<TerminalPalette> Value = new(TerminalPalette.FromEnvironment);
 }

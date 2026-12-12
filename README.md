@@ -12,7 +12,7 @@ What it shows, left to right:
 - the model, and its `/effort` level as a five-bar meter, `▁▃▅▇░` at xhigh
 - 💬 the context window: a bar with its %, and a `┃` where auto-compact runs
 - 🔥 peak hours or 💤 off-peak, with the time to the next change
-- ⏳ the 5-hour and 📅 the 7-day usage windows: bars with their %, a `┃` where an even pace would be, and 🔄 the
+- ⏳ the 5-hour and 📅 the 7-day usage windows: bars with their % (drawn by Console.Lib's `CellMeter`), a `┃` where an even pace would be (white on the fill), and 🔄 the
   reset time once it matters
 - `$` spend (pay-as-you-go sessions only), lines added and removed, and the time of the last turn
 
@@ -55,5 +55,5 @@ for a few seconds while Claude Code has the old one open. Then commit and push a
 its release, another machine takes it with `./update.sh --release`.
 
 Written for and used on Windows, x64 and arm64: it reads the terminal's width through `CONOUT$` (with
-[Console.Lib](https://github.com/SharpAstro/Console.Lib)'s `ConsoleSize`) and runs `gh` in a job that ends with it. Its history up to 2026-12-12 comes from the
+[Console.Lib](https://github.com/SharpAstro/Console.Lib)'s `ConsoleSize`, which also draws the usage bars) and runs `gh` in a job that ends with it. Its history up to 2026-12-12 comes from the
 [gist](https://gist.github.com/sebgod/62ad7e9aae0f93d4da19638cac3cf46a) it started in.
