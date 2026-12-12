@@ -23,15 +23,25 @@ A line too wide for the terminal gives way in steps before anything is cut: the 
 
 ## Install
 
-Needs the .NET 10 SDK and, on Windows, Visual Studio's C++ build tools (NativeAOT links with MSVC), plus git.
-`gh`, signed in, feeds the PR segment.
+Every push to `main` makes a [release](https://github.com/sebgod/claude-statusline/releases/latest) with the
+NativeAOT exe for both Windows architectures, `statusline-win-x64.exe` and `statusline-win-arm64.exe`, built and
+smoke-tested on a runner of that architecture, with their `SHA256SUMS`. To use one as it is (pick your
+architecture):
+
+```bash
+mkdir -p ~/.claude/statusline/bin
+gh release download -R sebgod/claude-statusline -p statusline-win-x64.exe -O ~/.claude/statusline/bin/statusline.exe --clobber
+```
+
+To build it yourself, or to change it, clone it instead. That needs the .NET 10 SDK and, on Windows, Visual
+Studio's C++ build tools (NativeAOT links with MSVC), plus git:
 
 ```bash
 git clone https://github.com/sebgod/claude-statusline ~/.claude/statusline
 ~/.claude/statusline/update.sh
 ```
 
-Then point Claude Code at the exe in `~/.claude/settings.json`:
+Either way `gh`, signed in, feeds the PR segment. Then point Claude Code at the exe in `~/.claude/settings.json`:
 
 ```json
 "statusLine": {
