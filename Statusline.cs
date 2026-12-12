@@ -34,6 +34,8 @@ using System.Text.Json;
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
 //               The used % is always written: in the fill beside the icon where it has room, else on the track.
+//   A line too wide for the terminal steps down before anything is cut: the effort meter to its one
+//   cell, then 📅, ⏳ and 💬 each to its % alone in the bar's colour (📅38%), measuring after each step.
 //
 // One step past red: bold hot-pink (the Fable colour) is the ALARM tier. The ⏳ segment
 // escalates to it when the window is projected dry within 15 minutes AND the reset is
@@ -93,6 +95,10 @@ using (doc)
     var root = doc.RootElement;
     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     var segments = new List<string>();
+    // Narrower forms a segment can give way to when the line has no room, tried in Step order at the end, once the
+    // whole line can be measured, before the hard clip (see there).
+    var giveWay = new List<(int Step, int At, string Narrow)>();
+    const int StepEffort = 0, StepWeek = 1, StepFive = 2, StepContext = 3;
 
     // The status line is the only thing Claude Code hands rate_limits to: keep a copy for pilot's dashboard.
     CacheRateLimits(root, now);
@@ -227,8 +233,6 @@ using (doc)
     //     line's ANSI into its own attribute model and its compositor never re-emits
     //     the blink attribute to the terminal, under either TUI renderer. ---
     string? model = Str(root, "model", "display_name") ?? Str(root, "model", "id");
-    int modelAt = -1;             // where the model segment sits in segments
-    string? modelNarrow = null;   // that segment with the one-cell effort form, for a line without room for the meter
     if (!string.IsNullOrEmpty(model))
     {
         string? eff = Str(root, "effort", "level");
@@ -240,14 +244,13 @@ using (doc)
             // Max lights the whole scale AND in a brighter shade of the model's colour, so the top of it
             // stands out from xhigh by more than its last bar: the theme's bright magenta, or for Fable,
             // whose 198 is already at full brightness, its lighter tint 205 (#ff5faf).
-            // Two forms: the five-bar meter where the line has room for it, else the one cell (chosen at the
-            // end, once the whole line can be measured).
+            // Two forms: the five-bar meter where the line has room for it, else the one cell, the first
+            // thing to give way.
             bool max = eff.Equals("max", StringComparison.OrdinalIgnoreCase);
             string lit = max ? (fable ? HotPinkBright : "95;1") : col;
-            modelNarrow = label + " " + EffortCell(eff, lit);
+            giveWay.Add((StepEffort, segments.Count, label + " " + EffortCell(eff, lit)));
             label += " " + EffortMeter(eff, lit);
         }
-        modelAt = segments.Count;
         segments.Add(label);
     }
 
@@ -286,11 +289,13 @@ using (doc)
         double pctAt = int.TryParse(Environment.GetEnvironmentVariable("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"), out int pctOverride)
             && pctOverride is >= 1 and <= 100 ? pctOverride / 100.0 : 1.0;
         double? compactAt = window is double w && w * pctAt / size is double share && share < 0.95 ? share : null;
+        giveWay.Add((StepContext, segments.Count, "💬" + UsageNumber(100.0 * used / size, col)));
         segments.Add("💬" + UsageBar(100.0 * used / size, compactAt, col, UsageBarCells));
     }
     else if (Num(root, "context_window", "used_percentage") is double pct)
     {
         string col = pct >= 80 ? "31" : pct >= 50 ? "33" : "32";
+        giveWay.Add((StepContext, segments.Count, "💬" + UsageNumber(pct, col)));
         segments.Add("💬" + UsageBar(pct, null, col, UsageBarCells));
     }
 
@@ -299,9 +304,10 @@ using (doc)
     // the countdown shows time until the state flips.
     segments.Add(PeakSegment(now));
 
-    // --- 5h + 7d rate windows with projection ---
-    string rate = RateSegments(root, now);
-    if (rate.Length > 0) { segments.Add(rate); }
+    // --- 5h + 7d rate windows with projection: a segment each, so each can give way on its own ---
+    var (fiveRate, weekRate) = RateSegments(root, now);
+    if (fiveRate is { } five) { giveWay.Add((StepFive, segments.Count, five.Narrow)); segments.Add(five.Full); }
+    if (weekRate is { } week) { giveWay.Add((StepWeek, segments.Count, week.Narrow)); segments.Add(week.Full); }
 
     // --- $ spend (cyan) — only meaningful on pay-as-you-go (API) sessions. On a
     //     Claude.ai subscription (Pro/Max/Team) the estimate isn't real billing, and
@@ -336,17 +342,24 @@ using (doc)
     //     for keeping it clear of the segments you read constantly. ---
     segments.Add(Color(Gray, FmtTime(LastActivity(root, now), "HH:mm")));
 
-    // Clip last, on the FULLY BUILT line: the segments carry colour and hyperlinks, so width can
-    // only be judged once they are joined. A 0 budget means "width unknown" and clips nothing.
-    // Before clipping, the effort meter gives way to its one cell if the line has no room for the
-    // meter's four extra columns; with the width unknown it takes the one cell too, the form that
-    // costs least on a line nothing will clip.
+    // Fit, then clip, on the FULLY BUILT line: the segments carry colour and hyperlinks, so width can
+    // only be judged once they are joined. A 0 budget means "width unknown": every segment keeps its
+    // full form and nothing is clipped.
+    // While the line is too wide, segments give way to narrower forms one step at a time, measuring
+    // after each: the effort meter to its one cell (4 columns back), then the 📅 bar to its coloured %,
+    // then the ⏳ bar, then the 💬 bar (6 to 8 back each). A % keeps its bar's colour, so severity
+    // survives; what goes is the ┃ (pace, auto-compact). 📅 before ⏳ because the week moves slowest.
+    // Only a line still too wide after every step is clipped, from the right, with an ellipsis.
     int budget = ColumnBudget();
     string joined = string.Join(" | ", segments);
-    if (modelNarrow is not null && (budget == 0 || VisibleWidth(joined) > budget))
+    if (budget > 0)
     {
-        segments[modelAt] = modelNarrow;
-        joined = string.Join(" | ", segments);
+        foreach (var (_, at, narrow) in giveWay.OrderBy(g => g.Step))
+        {
+            if (VisibleWidth(joined) <= budget) { break; }
+            segments[at] = narrow;
+            joined = string.Join(" | ", segments);
+        }
     }
     string result = ClipToWidth(joined, budget);
     var bytes = Encoding.UTF8.GetBytes(result);
@@ -606,6 +619,11 @@ static (string col, bool runsOut) BurnGauge(long exhaust, long resetAt, long win
     if (exhaust <= resetAt) { return ("31", true); }
     return exhaust - resetAt < window / 5 ? ("33", false) : ("32", false);
 }
+
+/// <summary>A usage bar's narrow form, for a line without room for <see cref="UsageBar"/>: the used share as a
+/// whole number and %, rounded as the bar's own label is, in the bar's severity colour <paramref name="col"/>, so
+/// green, yellow, red and the hot-pink alarm all survive the step down. The ┃ does not.</summary>
+static string UsageNumber(double usedPct, string col) => Color(col, $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%");
 
 /// <summary>A usage bar drawn the way Claude's /usage draws one: the used share as a fill rounded to a
 /// quarter of a cell, so 33% of 10 cells is not off by up to a cell; the rest as a ░ track;
@@ -885,14 +903,16 @@ static long ProjectExhaustLinear(long start, long now, double usedPct)
     return now + (long)Math.Round(need);
 }
 
-/// <summary>The ⏳ (5h) and 📅 (7d) rate-limit segments, joined by " | " — empty if the payload carries no
-/// rate-limit data. Each reads "&lt;window&gt;&lt;usage bar&gt; 🔄&lt;resets-at&gt;": the bar (see
+/// <summary>The ⏳ (5h) and 📅 (7d) rate-limit segments, each null if the payload carries no data for its window.
+/// Each comes in two forms. Full reads "&lt;window&gt;&lt;usage bar&gt; 🔄&lt;resets-at&gt;"; Narrow, for a line
+/// without room for the bar, has the used % in the bar's colour in its place (<see cref="UsageNumber"/>) and keeps
+/// the 🔄. In the full form the bar (see
 /// <see cref="UsageBar"/>, which always writes the used %) stands in for the projected dry-at time it replaced. Its ┃ is
 /// the even pace by the same model as the exhaustion projection that colours it (wall clock for 5h,
 /// working hours for 7d), so fill past the ┃ and a red fill always agree.</summary>
-static string RateSegments(JsonElement root, long now)
+static ((string Full, string Narrow)? Five, (string Full, string Narrow)? Week) RateSegments(JsonElement root, long now)
 {
-    string rate = "";
+    (string Full, string Narrow)? fiveSeg = null, weekSeg = null;
 
     if (UsedPct(root, "five_hour") is double fiveWp)
     {
@@ -920,13 +940,12 @@ static string RateSegments(JsonElement root, long now)
         }
         // The fill takes the worse of the two pressure signals: how much is used, and how the burn projects.
         string col = critical ? HotPink : runsOut || fiveW >= 80 ? "31" : fiveW >= 50 || tight ? "33" : "32";
-        string part = "⏳" + UsageBar(fiveWp, pace, col, UsageBarCells);
         // The reset only earns its width once the budget is under pressure — with a green bar there is
         // nothing to wait for. It appears as soon as EITHER the percentage or the burn projection leaves
         // green, so a high percentage still surfaces it even when the projection is suppressed (< 10%
         // used, or no reset in the payload).
-        if (rst is long r5b && col != "32") { part += " 🔄" + FmtTime(r5b, "HH:mm"); }
-        rate = part;
+        string reset = rst is long r5b && col != "32" ? " 🔄" + FmtTime(r5b, "HH:mm") : "";
+        fiveSeg = ("⏳" + UsageBar(fiveWp, pace, col, UsageBarCells) + reset, "⏳" + UsageNumber(fiveWp, col) + reset);
     }
 
     if (UsedPct(root, "seven_day") is double weekWp)
@@ -953,13 +972,12 @@ static string RateSegments(JsonElement root, long now)
             }
         }
         string col = runsOut || weekW >= 80 ? "31" : weekW >= 50 || tight ? "33" : "32";
-        string part = "📅" + UsageBar(weekWp, pace, col, UsageBarCells);
         // Same rule as the 5h window above: hidden while comfortably green, shown the moment it matters.
-        if (rst is long rwb && col != "32") { part += " 🔄" + FmtTime(rwb, "ddd HH:mm"); }
-        rate = rate.Length > 0 ? $"{rate} | {part}" : part;
+        string reset = rst is long rwb && col != "32" ? " 🔄" + FmtTime(rwb, "ddd HH:mm") : "";
+        weekSeg = ("📅" + UsageBar(weekWp, pace, col, UsageBarCells) + reset, "📅" + UsageNumber(weekWp, col) + reset);
     }
 
-    return rate;
+    return (fiveSeg, weekSeg);
 }
 
 /// <summary>Per-repo PR cache path (keyed by a short hash of the repo identity — the
