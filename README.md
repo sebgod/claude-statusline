@@ -64,7 +64,7 @@ hour.
 
 ## Changing it
 
-Edit `Statusline.cs` and run `./update.sh`. It publishes the exe and swaps it into `bin/statusline.exe`, retrying
+Edit the sources at the repo root (`Statusline.cs` is the render, the helpers are one class per area beside it) and run `./update.sh`. It publishes the exe and swaps it into `bin/statusline.exe`, retrying
 for a few seconds while Claude Code has the old one open. That local build does not update itself until
 `./update.sh --release` puts a release back. Then commit and push as usual; once the push has made its release, every
 machine on a release takes it within the hour.
