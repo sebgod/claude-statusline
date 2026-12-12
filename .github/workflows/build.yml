@@ -1,7 +1,7 @@
 name: build
 
 # Builds and smoke-tests the NativeAOT exe for win-x64 and win-arm64, each on its own architecture's runner
-# (NativeAOT cannot cross-compile, and the smoke test runs the exe). A push to main also makes a GitHub release
+# (NativeAOT cannot cross-compile, and the smoke test runs tests/OutputTests.ps1 on the published exe). A push to main also makes a GitHub release
 # carrying both exes, versioned as <VersionMajorMinor from statusline.csproj>.<run number>.
 
 on:
@@ -58,9 +58,8 @@ jobs:
         run: |
           $exe = Get-Item "bin/Release/net10.0/${{ matrix.rid }}/publish/statusline.exe" -ErrorAction SilentlyContinue
           if (-not $exe) { throw 'no statusline.exe published for ${{ matrix.rid }}' }
-          $out = '{"workspace":{"current_dir":"C:/x/repo"},"model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":40}}' | & $exe.FullName
-          Write-Host $out
-          if ($out -notmatch 'Opus 5.5') { throw 'the model segment is missing from the output' }
+          ./tests/OutputTests.ps1 -Exe $exe.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'the output tests failed' }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item $exe.FullName "dist/statusline-${{ matrix.rid }}.exe"
       - uses: actions/upload-artifact@v4
