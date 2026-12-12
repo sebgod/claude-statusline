@@ -8,11 +8,14 @@ using Console.Lib;
 using DIR.Lib;
 using ConsoleSize = Console.Lib.ConsoleSize;
 
-// Claude Code status line (NativeAOT). Two modes:
+// Claude Code status line (NativeAOT). Three modes:
 //   (default)      read the JSON payload on stdin, print the status line.
 //   --refresh-pr   background mode: run `gh` for the branch's PR + CI rollup and
 //                  write the cache file, then exit (spawned detached by the
 //                  render path so the status line never blocks on the network).
+//   --self-update  background mode, release builds only: take a newer release's exe
+//                  in place of this one (SelfUpdate.cs; spawned by a render at most
+//                  once an hour).
 //
 // Icon vocabulary. These replaced the "Ctx:" / "Peak" / "Off-pk" / "5h:" / "7d:" /
 // "rst:" / "~" / "(xhigh)" text labels — an icon costs the same width or less than the
@@ -75,7 +78,16 @@ try { Directory.SetCurrentDirectory(Path.GetTempPath()); } catch { }
 // And never outlive its job: a watchdog timer (no spinning) ends the process past its budget. A refresh's gh is in the
 // kill-on-close job, so it ends with it.
 var isRefresh = args.Length >= 4 && args[0] == "--refresh-pr";
-using var watchdog = new System.Threading.Timer(_ => Environment.Exit(0), null, isRefresh ? RefreshTimeoutMs + 15_000 : RenderBudgetMs, Timeout.Infinite);
+var isSelfUpdate = args is [SelfUpdate.Flag];
+using var watchdog = new System.Threading.Timer(_ => Environment.Exit(0), null,
+    isRefresh ? RefreshTimeoutMs + 15_000 : isSelfUpdate ? SelfUpdate.BudgetMs : RenderBudgetMs, Timeout.Infinite);
+
+if (isSelfUpdate)
+{
+    // The same job as a refresh: the download's trial run ends with this process, however it ends.
+    KillOnExitJob.Join();
+    return await SelfUpdate.RunAsync();
+}
 
 if (isRefresh)
 {
@@ -379,6 +391,10 @@ using (doc)
     var bytes = Encoding.UTF8.GetBytes(result);
     using var so = System.Console.OpenStandardOutput();   // System. because Console.Lib brings a Console namespace
     so.Write(bytes, 0, bytes.Length);
+
+    // A release build checks for a newer release at most once an hour, in the background (SelfUpdate.cs). Last, once the
+    // line is out: when no check is due this is one file time; starting one costs a few milliseconds, once an hour.
+    SelfUpdate.SpawnIfDue();
 }
 return 0;
 
@@ -1156,6 +1172,7 @@ static void SpawnRefresh(string repoDir, string branch, string cache)
         psi.ArgumentList.Add(repoDir);
         psi.ArgumentList.Add(branch);
         psi.ArgumentList.Add(cache);
+        StdHandles.KeepFromChildren();   // or Claude Code waits on this refresh for its line
         Process.Start(psi);
     }
     catch { }
@@ -1344,6 +1361,35 @@ internal static class KillOnExitJob
             // The handle is deliberately left open: closing it is what kills the job.
         }
         catch { }
+    }
+}
+
+/// <summary>Keeps this process's stdout and stderr out of the processes it starts. A start from .NET passes on every handle
+/// marked inheritable, and the pipes Claude Code reads a status line through are: a background process started from a render
+/// held Claude Code's end open until it exited, though the render had long finished (2026-12-13: a render that started a
+/// self-update check exited at 52 ms and its stdout closed at 1677 ms; one that spawned a PR refresh, 142 and 840 ms, and a
+/// refresh may wait 30 s on gh). Call before starting one. Stdin stays as it is: the read end of a pipe holds nothing open on
+/// the writer's side. Best effort: off Windows, or for a handle that is not there, it does nothing.</summary>
+internal static class StdHandles
+{
+    private const int StdOutput = -11, StdError = -12;
+    private const uint HandleFlagInherit = 1;
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetStdHandle(int which);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+
+    public static void KeepFromChildren()
+    {
+        if (!OperatingSystem.IsWindows()) { return; }
+        foreach (int which in new[] { StdOutput, StdError })
+        {
+            IntPtr handle = GetStdHandle(which);
+            if (handle != IntPtr.Zero && handle != new IntPtr(-1)) { SetHandleInformation(handle, HandleFlagInherit, 0); }
+        }
     }
 }
 

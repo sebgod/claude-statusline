@@ -34,9 +34,22 @@ git clone https://github.com/sebgod/claude-statusline ~/.claude/statusline
 ```
 
 `--release` takes the machine's own architecture from the registry (Git Bash may run as x64 on an arm64 machine),
-checks the download against `SHA256SUMS` and needs only `curl`. Run it again to update; it says so when the exe is
-already the latest. To build the exe from the checkout instead, run `./update.sh` with no argument: that needs the
-.NET 10 SDK and, on Windows, Visual Studio's C++ build tools (NativeAOT links with MSVC).
+checks the download against `SHA256SUMS` and needs only `curl`. To build the exe from the checkout instead, run
+`./update.sh` with no argument: that needs the .NET 10 SDK and, on Windows, Visual Studio's C++ build tools (NativeAOT
+links with MSVC).
+
+## Updates
+
+A release's exe updates itself. At most once an hour a repaint starts it in the background with `--self-update`,
+which asks github.com for the latest release and, when that is newer, downloads the exe for its architecture beside
+itself, checks it against the release's `SHA256SUMS` and has it draw a sample line. Windows will not overwrite or delete
+an exe while it runs, but it will rename one, so the running exe becomes `statusline.exe.old` and the new one takes its
+name; the next repaint runs it, and the `.old` goes at the next check. Each check's outcome is a line in
+`bin/statusline.update.txt`.
+
+Only a release does this: CI builds it as `1.0.<run>`, a local build is `1.0.0`, so an exe you built yourself is never
+replaced behind your back. `./update.sh --release` puts a release back, and updates at once without waiting for the
+hour.
 
 `gh`, signed in, feeds the PR segment. Then point Claude Code at the exe in `~/.claude/settings.json`:
 
@@ -51,8 +64,9 @@ already the latest. To build the exe from the checkout instead, run `./update.sh
 ## Changing it
 
 Edit `Statusline.cs` and run `./update.sh`. It publishes the exe and swaps it into `bin/statusline.exe`, retrying
-for a few seconds while Claude Code has the old one open. Then commit and push as usual; once the push has made
-its release, another machine takes it with `./update.sh --release`.
+for a few seconds while Claude Code has the old one open. That local build does not update itself until
+`./update.sh --release` puts a release back. Then commit and push as usual; once the push has made its release, every
+machine on a release takes it within the hour.
 
 Written for and used on Windows, x64 and arm64: it reads the terminal's width through `CONOUT$` (with
 [Console.Lib](https://github.com/SharpAstro/Console.Lib)'s `ConsoleSize`, which also draws the usage bars) and runs `gh` in a job that ends with it. Its history up to 2026-12-12 comes from the
