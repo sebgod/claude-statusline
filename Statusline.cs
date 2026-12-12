@@ -34,15 +34,19 @@ using ConsoleSize = Console.Lib.ConsoleSize;
 //          dark grey track (xhigh: ▇).
 //          Max lights the scale in a brighter shade of the model's colour
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it (Console.Lib's CellMeter): the used share
-//               filled to a quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. The ┃ is
-//               white on the fill and the bar's colour on the track. Fill
+//               filled to a quarter of a cell (a half quarter rounds up: 1.25 % is one quarter), a ░ track, and a ┃
+//               where an even pace would be by now. The ┃ is white on the fill and the bar's colour on the track. Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
-//               The used % is always written: on the fill, in black or white by contrast, where it has room, else on the track.
+//               The used % is always written: on the fill where it has room, else on the track. Its colour is
+//               CellMeter's, judged for 4.5:1 on the colours shown (the tab's palette under Windows Terminal, the
+//               nominal 16 otherwise): the theme's black on green, white on red and, on the nominal palette, on
+//               yellow; on the track white wherever the bar's own colour would not read (red on Campbell). The ⏳
+//               alarm bar is true-colour hot-pink and, like every CellMeter cell, not bold.
 //   A line too wide for the terminal steps down before anything is cut: the effort meter to its one
 //   cell, then 📅, ⏳ and 💬 each to its % alone in the bar's colour (📅38%), measuring after each step.
 //
-// One step past red: bold hot-pink (the Fable colour) is the ALARM tier. The ⏳ segment
+// One step past red: hot-pink (the Fable colour; bold outside the bars) is the ALARM tier. The ⏳ segment
 // escalates to it when the window is projected dry within 15 minutes AND the reset is
 // more than 15 minutes away — i.e. the reset will not arrive in time to rescue it.
 //
