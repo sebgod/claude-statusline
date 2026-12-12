@@ -25,7 +25,8 @@ using System.Text.Json;
 // Anything whose severity must be readable as colour has to be text.
 //   💬██20%░┃░░░  context window: the same bar, as wide, with its % always written (on the track when
 //               the fill has no room), and its ┃ where auto-compact runs
-//   ▁▃▅▇█  effort: low / medium / high / xhigh / max, one cell whose fill height is the level;
+//   ▁▃▅▇█  effort: low / medium / high / xhigh / max, one cell whose fill height is the level
+//          (xhigh adds its x after the bar: ▇x);
 //          max is also drawn in a brighter shade of the model's colour
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it: the used share filled to a
 //               quarter of a cell, a ░ track, and a ┃ where an even pace would be by now. Fill
@@ -215,7 +216,7 @@ using (doc)
     }
 
     // --- model (magenta), with the current /effort level as a one-cell vertical scale when
-    //     the model reports one, e.g. "Opus 5 ▇" (see EffortIcon). Fable gets bright bold magenta instead, so the
+    //     the model reports one, e.g. "Opus 5 ▇x" (see EffortIcon). Fable gets bright bold magenta instead, so the
     //     one model whose name doesn't say which tier it is announces itself. Blink
     //     (SGR 5) was tried first and CANNOT work here: Claude Code parses the status
     //     line's ANSI into its own attribute model and its compositor never re-emits
@@ -663,14 +664,16 @@ static string UsageBar(double usedPct, double? pace, string col, int cells)
 /// cell is the scale and the fill's height is the level, two eighths a step with max the full cell.
 /// Block characters rather than the 🐢🚶🏃🚀🛸 they replaced (2026-12-12): a block takes the model's
 /// colour where an emoji keeps its own palette, reads as a level without a legend, and costs one column
-/// instead of two. An unrecognised level falls back to its own text in parens, so a level added later
-/// renders as itself rather than vanishing.</summary>
+/// instead of two. xhigh also carries its x after the bar (▇x): one eighth below max's full cell, the ▇
+/// alone was hard to tell from █ or ▅ at a glance (2026-12-12). The x goes after, not before, so the bar
+/// stays in the same column at every level. An unrecognised level falls back to its own text in parens,
+/// so a level added later renders as itself rather than vanishing.</summary>
 static string EffortIcon(string level) => level.ToLowerInvariant() switch
 {
     "low" => "▁",
     "medium" => "▃",
     "high" => "▅",
-    "xhigh" => "▇",
+    "xhigh" => "▇x",
     "max" => "█",
     _ => $"({level})",
 };
