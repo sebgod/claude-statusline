@@ -20,7 +20,7 @@ briefs, so it stays short. `README.md` says what the status line shows and how i
   GitHub for a newer release and replaces itself (`SelfUpdate.cs`). A plane's build is `1.0.0` and never does.
 - **A render touches shared files**, so a check runs it with its own: `rate-limits.json` goes to `CLAUDE_CONFIG_DIR` (pilot's
   node reads the real one), and the PR cache and spawn stamps go to `TMP`/`TEMP` (every live session shares them). A
-  payload whose `current_dir` is a GitHub repo on a branch other than its default starts a background `gh` (network, a
+  payload whose `current_dir` is a repo with an origin, on a branch other than its default starts a background `gh` (network, a
   GraphQL point): point it at a scratch folder unless the PR segment is what the change is about.
 - Never wait with a job that sleeps or polls: use `pilot leg wait --for-file <path>` and end the turn. A build here takes
   seconds and a render less, but the node's shell hook treats any `dotnet build` in your own shell as long, so a build
@@ -32,6 +32,13 @@ Run from the repo root.
 
 ```bash
 pilot run -- dotnet build -c Release
+```
+
+`pilot run` only starts a job and returns at once, so the build is not done when it returns. End the turn; the node
+tells you how the build ended. Render only after it reports the build done, or the render runs an older exe left under
+`bin/` (or none at all in a fresh plane) and the line it prints is not from the change:
+
+```bash
 echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":40},"rate_limits":{"five_hour":{"used_percentage":23,"resets_at":1893456000},"seven_day":{"used_percentage":41,"resets_at":1893888000}}}' \
   | CLAUDE_CONFIG_DIR=<scratch>/cfg TMP=<scratch>/tmp TEMP=<scratch>/tmp ./bin/Release/net10.0/win-x64/statusline.exe | cat -v
 ```
@@ -68,7 +75,7 @@ echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5
   fix session works on it), never rebase and never force-push: take main with `git merge origin/main`, and the controller
   pushes the fast-forward. Whether a merge commit on the branch can still land depends on how the controller lands it, so
   keep the branch's own commits few. A conflict in someone else's change is reported, not resolved by guessing.
-- Every commit lands on main as it is, so keep a flight's commits few, each one whole and each one building.
+- When it lands by rebase, every commit lands on main as it is; either way, keep a flight's commits few, each one whole and each one building.
 - A change to what the line shows (an icon, a colour, a marker, a segment, a give-way step) updates the `Statusline.cs`
   legend and `README.md` in the same commit.
 
