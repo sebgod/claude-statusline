@@ -1,0 +1,33 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # NativeAOT cannot cross-compile, and the exe is a Windows one: build it where it runs.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      # The SDK finds MSVC's linker through vswhere, which lives in the VS Installer folder.
+      - name: Put vswhere on PATH
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+      - name: Publish (NativeAOT)
+        run: dotnet publish -c Release
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem bin/Release -Recurse -Filter statusline.exe | Where-Object { $_.Directory.Name -eq 'publish' } | Select-Object -First 1
+          if (-not $exe) { throw 'no published statusline.exe' }
+          $out = '{"workspace":{"current_dir":"C:/x/repo"},"model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":40}}' | & $exe.FullName
+          Write-Host $out
+          if ($out -notmatch 'Opus 5.5') { throw 'the model segment is missing from the output' }

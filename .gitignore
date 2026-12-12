@@ -1,0 +1,4 @@
+bin/
+obj/
+# Sample status payloads for local testing: they carry session ids and local paths.
+payload*.json
