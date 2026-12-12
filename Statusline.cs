@@ -25,6 +25,7 @@ using ConsoleSize = Console.Lib.ConsoleSize;
 //   🔥  in peak hours   💤  off-peak     ⏳  5-hour window   📅  7-day window
 //   🌅  peak starts within the hour     🌇  peak ends within the hour
 //   🔄  window resets at
+//   🔀  the branch's PR is merged (its #number purple)   🚫  closed without merging (its #number grey)
 //
 // Meters are BLOCK CHARACTERS, not emoji, and that is deliberate: emoji are drawn from
 // the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
@@ -54,7 +55,8 @@ using ConsoleSize = Console.Lib.ConsoleSize;
 // escalates to it when the window is projected dry within 15 minutes AND the reset is
 // more than 15 minutes away — i.e. the reset will not arrive in time to rescue it.
 //
-// The path / branch / PR / model-name segments stay plain text: they are self-describing.
+// The path / branch / PR / model-name segments stay plain text: they are self-describing. The PR's one exception is
+// the 🔀 or 🚫 of a PR that is no longer open, since a #number alone cannot say it is done.
 
 const char ESC = (char)27;   // ANSI/OSC escape
 const string HotPink = "38;5;198;1";   // bold hot-pink: Fable's colour AND the alarm tier past red
@@ -62,6 +64,7 @@ const string HotPinkBright = "38;5;205;1";   // Fable's colour one step lighter:
 const string EffortScale = "▁▃▅▇█";   // the effort meter's bars: low, medium, high, xhigh, max
 const string EffortTrack = "48;5;238";   // the one-cell effort form's background (#444444): its scale's empty part, visible on dark and light themes
 const string Gray = "38;5;245";        // light gray: a watermark tier for metadata, not data
+const string MergedPurple = "38;5;135";   // a merged PR's number (#af5fff, near GitHub's merged #a371f7); 5.5:1 on Campbell's background
 const long PrTtlSeconds = 90;   // how long a cached PR/checks result stays fresh
 const long PrSpawnGuard = 15;   // min seconds between background refresh spawns
 const string PrCachePrefix = "claude-sl-pr-";   // the PR cache files in TEMP: <prefix><hash of repo and branch>.json, and its .at stamp
@@ -221,8 +224,9 @@ using (doc)
     if (branchSeg.Length > 0) { segments.Add(branchSeg); }
 
     // --- GitHub PR for this branch (cached; refreshed in the background) ---
-    // #<number> as an OSC 8 link to the PR, coloured by the CI rollup
-    // (green=pass, yellow=pending, red=fail, grey=no checks).
+    // #<number> as an OSC 8 link to the PR. Open, it is coloured by the CI rollup
+    // (green=pass, yellow=pending, red=fail, grey=no checks); merged, 🔀 and GitHub's purple;
+    // closed without merging, 🚫 and grey.
     // Not on the remote's default branch (origin/HEAD, see DefaultBranch): it has no PR of its own, and looking for one
     // started a gh every 90 s that found nothing.
     if (originUrl is not null && branch is not null && !(commonGitDir is not null && DefaultBranch(commonGitDir) == branch))
@@ -244,8 +248,14 @@ using (doc)
         }
         if (cached is { } c && c.branch == branch && c.number is long num)
         {
-            string col = c.state switch { "pass" => "32", "pending" => "33", "fail" => "31", _ => "90" };
-            string txt = Color(col, $"#{num}");
+            // A PR that is no longer open says so ahead of its number, in its state's colour: its checks no longer
+            // matter. The icon is inside the link, so it opens the PR too.
+            string txt = c.prState switch
+            {
+                "merged" => "🔀" + Color(MergedPurple, $"#{num}"),
+                "closed" => "🚫" + Color("90", $"#{num}"),
+                _ => Color(c.state switch { "pass" => "32", "pending" => "33", "fail" => "31", _ => "90" }, $"#{num}"),
+            };
             if (c.url is not null) { txt = Osc8(c.url, txt); }
             segments.Add(txt);
         }
@@ -1127,8 +1137,9 @@ static string? GitHubBase(string? remote)
     return path.Length > 0 ? $"https://github.com/{path}" : null;
 }
 
-/// <summary>Read the compact PR cache, or null if absent/unreadable.</summary>
-static (string branch, long? number, string? url, string state, long ts)? ReadCache(string path)
+/// <summary>Read the compact PR cache, or null if absent/unreadable. <c>state</c> is the CI rollup, <c>prState</c> the PR's own
+/// open / merged / closed (open in a cache an older build wrote, which did not keep it).</summary>
+static (string branch, long? number, string? url, string state, string prState, long ts)? ReadCache(string path)
 {
     try
     {
@@ -1139,8 +1150,9 @@ static (string branch, long? number, string? url, string state, long ts)? ReadCa
         long? number = r.TryGetProperty("number", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt64() : null;
         string? url = r.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
         string state = r.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() ?? "none" : "none";
+        string prState = r.TryGetProperty("prState", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "open" : "open";
         long ts = r.TryGetProperty("ts", out var t) && t.ValueKind == JsonValueKind.Number ? t.GetInt64() : 0;
-        return (branch, number, url, state, ts);
+        return (branch, number, url, state, prState, ts);
     }
     catch { return null; }
 }
@@ -1185,6 +1197,7 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
     long? number = null;
     string? url = null;
     string state = "none";
+    string prState = "open";
     try
     {
         var psi = new ProcessStartInfo("gh")
@@ -1248,6 +1261,12 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
                     number = n.GetInt64();
                     url = r.TryGetProperty("url", out var u) ? u.GetString() : null;
                     state = Rollup(r);
+                    // gh's OPEN / MERGED / CLOSED. Given a branch, gh finds its PR in any state and prefers an open
+                    // one, so a branch whose PR merged shows that PR until another is opened from it.
+                    if (r.TryGetProperty("state", out var ps) && ps.ValueKind == JsonValueKind.String)
+                    {
+                        prState = ps.GetString()?.ToLowerInvariant() ?? "open";
+                    }
                 }
             }
         }
@@ -1264,6 +1283,7 @@ static async Task<int> RefreshPr(string repoDir, string branch, string cache, in
             if (number is long num) { w.WriteNumber("number", num); } else { w.WriteNull("number"); }
             if (url is not null) { w.WriteString("url", url); }
             w.WriteString("state", state);
+            w.WriteString("prState", prState);
             w.WriteNumber("ts", ts);
             w.WriteEndObject();
         }
