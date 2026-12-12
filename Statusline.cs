@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ConsoleSize = Console.Lib.ConsoleSize;
 
 // Claude Code status line (NativeAOT). Two modes:
 //   (default)      read the JSON payload on stdin, print the status line.
@@ -80,7 +81,7 @@ if (isRefresh)
 // ---------------- render mode ----------------
 
 string raw;
-using (var stdin = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+using (var stdin = new StreamReader(System.Console.OpenStandardInput(), Encoding.UTF8))
 {
     raw = stdin.ReadToEnd();
 }
@@ -363,7 +364,7 @@ using (doc)
     }
     string result = ClipToWidth(joined, budget);
     var bytes = Encoding.UTF8.GetBytes(result);
-    using var so = Console.OpenStandardOutput();
+    using var so = System.Console.OpenStandardOutput();   // System. because Console.Lib brings a Console namespace
     so.Write(bytes, 0, bytes.Length);
 }
 return 0;
@@ -598,15 +599,18 @@ static string ClipToWidth(string text, int budget)
 /// Claude Code's status-line payload carries no terminal width (checked against the 2.1.221 payload:
 /// cwd/model/workspace/version/output_style/cost/context_window/exceeds_200k_tokens/fast_mode/effort/
 /// thinking/rate_limits/vim/agent/remote/pr/worktree — no width anywhere), so the width is discovered
-/// here instead: COLUMNS first as a deliberate override, then the inherited console via
-/// <see cref="ConsoleGeometry.Width"/>. Note that <c>Console.WindowWidth</c> is NOT in that chain —
-/// it queries the redirected stdout handle and throws for this process; CONOUT$ is what works.
+/// here instead: COLUMNS first as a deliberate override, then the inherited console via Console.Lib's
+/// <c>ConsoleSize</c>. The status line always runs with stdout redirected to a pipe (that is how Claude
+/// Code collects the line), so <c>Console.WindowWidth</c> throws here; ConsoleSize catches that and opens
+/// <c>CONOUT$</c>, the inherited console's screen buffer, whose visible window is the real column count.
+/// Read at render time, so a live resize is followed with no width passed in from settings.json.
+/// (Until 2026-12-12 this file did the CONOUT$ read itself, in a ConsoleGeometry class.)
 ///
 /// One column is held back so a line exactly the width of the terminal cannot wrap.</summary>
 static int ColumnBudget()
 {
     if (int.TryParse(Environment.GetEnvironmentVariable("COLUMNS"), out int env) && env > 20) { return env - 1; }
-    int console = ConsoleGeometry.Width();
+    int console = ConsoleSize.GetWidth(fallback: 0);
     return console > 20 ? console - 1 : 0;
 }
 
@@ -1239,69 +1243,5 @@ internal static class KillOnExitJob
             // The handle is deliberately left open: closing it is what kills the job.
         }
         catch { }
-    }
-}
-
-/// <summary>Console geometry straight from Win32.
-///
-/// The status line always runs with its stdout redirected to a pipe — that is how Claude Code
-/// collects the rendered line — so <c>Console.WindowWidth</c> throws: it asks for the screen-buffer
-/// info of the STDOUT handle, and a pipe has none. The terminal size is still perfectly reachable
-/// though, because the process INHERITS its parent terminal's console. <c>CONOUT$</c> is a special
-/// filename that opens that inherited console's active screen buffer directly, bypassing the
-/// redirected handle, and the window rectangle on it is the real column count.
-///
-/// This is why the invocation in settings.json needs no wrapper passing a width along: the value is
-/// read at render time, so it also tracks live window resizes, which a value baked into the command
-/// string could not.</summary>
-internal static class ConsoleGeometry
-{
-    private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
-    private const uint ShareReadWrite = 0x00000003, OpenExisting = 3;
-
-    // DllImport rather than the newer source-generated LibraryImport: the latter emits unsafe code
-    // and so demands AllowUnsafeBlocks across the whole project, which is a lot of blast radius for
-    // three calls. DllImport is resolved at compile time under NativeAOT just the same, and the
-    // signatures here are blittable structs plus one UTF-16 string.
-    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetConsoleScreenBufferInfo(IntPtr handle, out ScreenBufferInfo info);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr handle);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Coord { public short X, Y; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SmallRect { public short Left, Top, Right, Bottom; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ScreenBufferInfo
-    {
-        public Coord Size, CursorPosition;
-        public ushort Attributes;
-        public SmallRect Window;
-        public Coord MaximumWindowSize;
-    }
-
-    /// <summary>Visible column count of the inherited console, or 0 when there is no console to ask
-    /// (a headless/CI invocation, or stdin fed from a file) — 0 means "unknown", and the caller
-    /// clips nothing rather than guessing a width.</summary>
-    public static int Width()
-    {
-        IntPtr handle = CreateFile("CONOUT$", GenericRead | GenericWrite, ShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
-        if (handle == IntPtr.Zero || handle == new IntPtr(-1)) { return 0; }
-        try
-        {
-            return GetConsoleScreenBufferInfo(handle, out ScreenBufferInfo info)
-                ? info.Window.Right - info.Window.Left + 1
-                : 0;
-        }
-        finally { CloseHandle(handle); }
     }
 }

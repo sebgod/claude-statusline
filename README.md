@@ -47,6 +47,6 @@ Edit `Statusline.cs` and run `./update.sh`. It publishes the exe and swaps it in
 for a few seconds while Claude Code has the old one open. Then commit and push as usual; on another machine,
 pull and run `./update.sh` there.
 
-Written for and used on Windows, x64 and arm64: it reads the terminal's width through `CONOUT$` and runs `gh`
-in a job that ends with it. Its history up to 2026-12-12 comes from the
+Written for and used on Windows, x64 and arm64: it reads the terminal's width through `CONOUT$` (with
+[Console.Lib](https://github.com/SharpAstro/Console.Lib)'s `ConsoleSize`) and runs `gh` in a job that ends with it. Its history up to 2026-12-12 comes from the
 [gist](https://gist.github.com/sebgod/62ad7e9aae0f93d4da19638cac3cf46a) it started in.

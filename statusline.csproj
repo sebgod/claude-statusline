@@ -23,4 +23,10 @@
     <OptimizationPreference>Speed</OptimizationPreference>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- SharpAstro's terminal library: ConsoleSize for the terminal width (the CONOUT$ read this file used to
+         do itself). Floats within its minor, as the SharpAstro consumers pin it. -->
+    <PackageReference Include="Console.Lib" Version="5.49.*" />
+  </ItemGroup>
+
 </Project>
