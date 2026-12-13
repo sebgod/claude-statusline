@@ -69,6 +69,36 @@ internal static class PrCache
         catch { return null; }
     }
 
+    /// <summary>The cache entry as bytes: the same fields in the same order as ever, so an older build reads them.</summary>
+    internal static byte[] CacheJson((string branch, long? number, string? url, string state, string prState, long ts) e)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            w.WriteString("branch", e.branch);
+            if (e.number is long num) { w.WriteNumber("number", num); } else { w.WriteNull("number"); }
+            if (e.url is not null) { w.WriteString("url", e.url); }
+            w.WriteString("state", e.state);
+            w.WriteString("prState", e.prState);
+            w.WriteNumber("ts", e.ts);
+            w.WriteEndObject();
+        }
+        return ms.ToArray();
+    }
+
+    /// <summary>Write the entry to the cache file: a temp file, then a move over it. Never throws.</summary>
+    internal static void WriteCache(string path, (string branch, long? number, string? url, string state, string prState, long ts) e)
+    {
+        try
+        {
+            string tmp = $"{path}.{Environment.ProcessId}.tmp";
+            File.WriteAllBytes(tmp, CacheJson(e));
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch { }
+    }
+
     /// <summary>Spawn this exe detached in --refresh-pr mode (no window, non-blocking).</summary>
     internal static void SpawnRefresh(string repoDir, string branch, string cache)
     {
@@ -169,25 +199,7 @@ internal static class PrCache
         }
         catch { }
 
-        try
-        {
-            using var ms = new MemoryStream();
-            using (var w = new Utf8JsonWriter(ms))
-            {
-                w.WriteStartObject();
-                w.WriteString("branch", branch);
-                if (number is long num) { w.WriteNumber("number", num); } else { w.WriteNull("number"); }
-                if (url is not null) { w.WriteString("url", url); }
-                w.WriteString("state", state);
-                w.WriteString("prState", prState);
-                w.WriteNumber("ts", ts);
-                w.WriteEndObject();
-            }
-            string tmp = $"{cache}.{Environment.ProcessId}.tmp";
-            File.WriteAllBytes(tmp, ms.ToArray());
-            File.Move(tmp, cache, overwrite: true);
-        }
-        catch { }
+        WriteCache(cache, (branch, number, url, state, prState, ts));
         SweepPrCache();
         return 0;
     }
