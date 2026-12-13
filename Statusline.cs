@@ -23,9 +23,9 @@ using static PrCache;
 //                  render path so the status line never blocks on the network).
 //                  The render asks pilot's pr-heads.json first (STATUSLINE_PR_HEADS
 //                  replaces its path): a read of the repo under 3 minutes old answers
-//                  with no gh. gh is the fallback (no node, no fresh read, a non-GitHub
-//                  origin), and runs once when a PR the line saw open leaves the file,
-//                  to learn whether it merged or closed.
+//                  with no gh: it says open (with checks), merged or closed, and no
+//                  entry means no PR. gh is only the fallback (no node, a stale read, a
+//                  repo missing from the file, a version other than 2, a non-GitHub origin).
 //   --self-update  background mode, release builds only: take a newer release's exe
 //                  in place of this one (SelfUpdate.cs; spawned by a render at most
 //                  once an hour).
@@ -238,7 +238,7 @@ using (doc)
         // after a branch is first seen — acceptable, since a synchronous fetch would
         // stall the prompt by that whole ~1-2s on every newly-seen branch.
         // The node's pr-heads.json is asked first (PrHeads.cs): when it holds a fresh read of the repo, it answers without
-        // gh, and gh runs only when the node has no fresh answer or a PR the line saw open has left the file (PrHeads.Decide).
+        // gh (open, merged, closed, or no PR), and gh runs only as the fallback when the node has no fresh answer (PrHeads.Decide).
         // The file is read once, never waited for.
         string cache = CachePath(originUrl, branch);
         var cached = ReadCache(cache);
@@ -246,7 +246,7 @@ using (doc)
             ? PrHeads.Read(PrHeads.FilePath(Environment.GetEnvironmentVariable(PrHeads.OverrideVariable)), headsRepo, branch, DateTimeOffset.FromUnixTimeSeconds(now))
             : PrHeadAnswer.Unknown;
         var decision = PrHeads.Decide(answer, cached, branch, DateTimeOffset.FromUnixTimeSeconds(now));
-        if (decision.Write is { } toWrite) { try { WriteCache(cache, toWrite); } catch { } }
+        if (decision.Write is { } toWrite) { WriteCache(cache, toWrite); }
         long lastSpawn = FileMtimeUnix(cache + ".at");
         if (decision.Refresh && (now - lastSpawn) >= PrSpawnGuard)
         {

@@ -10,9 +10,10 @@ What it shows, left to right:
 - the git branch, linked to GitHub, and the branch's PR coloured by its checks, or 🔀 and purple once it is merged
   (🚫 and grey if it was closed without merging); not looked up on the default branch. It comes from pilot's
   `pr-heads.json` when the node read the repo in the last 3 minutes (`STATUSLINE_PR_HEADS` names another file, for
-  checks). `gh pr view` runs in the background as the fallback (no node, no fresh read, a non-GitHub origin), and once
-  when a PR the line saw open leaves the file, to learn whether it merged or closed; the answer is cached per branch,
-  so the line never waits on the network
+  checks). A fresh read also says merged and closed (the file keeps 7 days of them),
+  and no entry means no PR. `gh pr view` runs in the background only as the fallback (no node, a stale read, a repo
+  missing from the file, a file version other than 2, a non-GitHub origin); the answer is cached per branch, so the
+  line never waits on the network
 - the model, and its `/effort` level as a five-bar meter, `▁▃▅▇░` at xhigh
 - 💬 the context window: a bar with its %, and a `┃` where auto-compact runs
 - 🔥 peak hours or 💤 off-peak, with the time to the next change

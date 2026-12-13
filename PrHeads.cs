@@ -4,11 +4,11 @@ using Node.Lib;
 using static GitRepo;
 
 /// <summary>What the node's pr-heads.json says about one branch: it does not know (Unknown), it has read the repo freshly and the
-/// branch has no open PR (NoOpenPr), or it has the open PR (Open).</summary>
-internal enum PrHeadKind { Unknown, NoOpenPr, Open }
+/// branch has no PR in the file's window (NoPr), or it has the PR, open, merged or closed.</summary>
+internal enum PrHeadKind { Unknown, NoPr, Open, Merged, Closed }
 
-/// <summary>The node's answer. <c>Number</c>, <c>Url</c> and <c>Checks</c> (in the cache's words: pass, pending, fail, none) are set
-/// for Open; <c>ReadAt</c> for Open and NoOpenPr.</summary>
+/// <summary>The node's answer. <c>Number</c> and <c>Url</c> are set for Open, Merged and Closed; <c>Checks</c> (in the cache's words:
+/// pass, pending, fail, none) only means something for Open.</summary>
 internal readonly record struct PrHeadAnswer(PrHeadKind Kind, long Number = 0, string? Url = null, string Checks = "none", DateTimeOffset ReadAt = default)
 {
     internal static readonly PrHeadAnswer Unknown = new(PrHeadKind.Unknown);
@@ -22,7 +22,8 @@ internal readonly record struct PrDecision(
     (string branch, long? number, string? url, string state, string prState, long ts)? Write);
 
 /// <summary>Pilot's pr-heads.json (SharpAstro/pilot#1809): the node's own read of every watched repo's open PRs, which the PR segment
-/// prefers over calling gh. Version 1 is read here as pilot's src/README.md documents it; any other version is Unknown.</summary>
+/// prefers over calling gh. Version 2 is read here as pilot's src/README.md documents it: each head has a state (open with its checks, merged or closed).
+/// Any other version, version 1 included, is Unknown (the render then falls back to its cache and gh, as without a node).</summary>
 internal static class PrHeads
 {
     // These repeat Pilot.Contracts, which is not a package.
@@ -33,7 +34,7 @@ internal static class PrHeads
     /// which no environment variable moves, and the file there is the live node's.</summary>
     internal const string OverrideVariable = "STATUSLINE_PR_HEADS";
     internal const string FileName = "pr-heads.json";
-    internal const int KnownVersion = 1;
+    internal const int KnownVersion = 2;
     internal const long FreshSeconds = 180;   // how old (or ahead, for a peer's clock) a repo's readAt may be
 
     /// <summary>The file: the override when non-empty, else the node's data folder plus <see cref="FileName"/>. The value is a
@@ -88,43 +89,49 @@ internal static class PrHeads
                 if (head.ValueKind != JsonValueKind.Object
                     || !head.TryGetProperty("number", out var n) || n.ValueKind != JsonValueKind.Number || !n.TryGetInt64(out long number)) { return PrHeadAnswer.Unknown; }
                 string? url = head.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
-                string checks = head.TryGetProperty("checks", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
-                string state = checks switch { "passing" => "pass", "pending" => "pending", "failing" => "fail", _ => "none" };
-                return new PrHeadAnswer(PrHeadKind.Open, number, url, state, readAt);
+                // closedAt is ignored. An unknown state is Unknown for the branch, never drawn as open.
+                string st = head.TryGetProperty("state", out var sv) && sv.ValueKind == JsonValueKind.String ? sv.GetString() ?? "" : "";
+                switch (st)
+                {
+                    case "merged": return new PrHeadAnswer(PrHeadKind.Merged, number, url, ReadAt: readAt);
+                    case "closed": return new PrHeadAnswer(PrHeadKind.Closed, number, url, ReadAt: readAt);
+                    case "open":
+                        string checks = head.TryGetProperty("checks", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
+                        string state = checks switch { "passing" => "pass", "pending" => "pending", "failing" => "fail", _ => "none" };
+                        return new PrHeadAnswer(PrHeadKind.Open, number, url, state, readAt);
+                    default: return PrHeadAnswer.Unknown;
+                }
             }
-            return new PrHeadAnswer(PrHeadKind.NoOpenPr, ReadAt: readAt);
+            return new PrHeadAnswer(PrHeadKind.NoPr, ReadAt: readAt);
         }
         catch { return PrHeadAnswer.Unknown; }
     }
 
     /// <summary>The one rule: what to draw, whether to start a gh refresh, and what to write to the cache, from the node's answer and
     /// the branch's cache entry (as <see cref="PrCache.ParseCache"/> returns it).
-    /// <para>The file holds open PRs only, so a PR that merged or closed is told apart from one that never existed by gh alone. The
-    /// merged and closed state the line draws (#8) therefore costs one gh call when a PR leaves the file (rule d), and a lasting
-    /// disagreement between the file and the cache costs at most one gh call per node read.</para></summary>
+    /// <para>A fresh read says everything: open, merged or closed PRs of the last 7 days are in the file, so a branch with no entry has
+    /// no PR and gh never runs. The answer is written to the per-branch cache, so a render after the file goes stale draws what the
+    /// line just showed. Without an answer (no file, stale, repo absent, other version, non-GitHub origin) the render's old rule holds.</para></summary>
     internal static PrDecision Decide(PrHeadAnswer answer, (string branch, long? number, string? url, string state, string prState, long ts)? cached, string branch, DateTimeOffset now)
     {
         long nowTs = now.ToUnixTimeSeconds();
-        bool mine = cached is { } m && m.branch == branch;
-
         switch (answer.Kind)
         {
-            case PrHeadKind.Open:
+            case PrHeadKind.Open or PrHeadKind.Merged or PrHeadKind.Closed:
             {
-                var entry = (branch, (long?)answer.Number, answer.Url, answer.Checks, "open", nowTs);
+                string prState = answer.Kind switch { PrHeadKind.Merged => "merged", PrHeadKind.Closed => "closed", _ => "open" };
+                string checks = answer.Kind == PrHeadKind.Open ? answer.Checks : "none";
+                var entry = (branch, (long?)answer.Number, answer.Url, checks, prState, nowTs);
                 bool same = cached is { } c && c.branch == branch && c.number == answer.Number && c.url == answer.Url
-                    && c.state == answer.Checks && c.prState == "open";
+                    && c.state == checks && c.prState == prState;
                 return new PrDecision(entry, false, same ? null : entry);
             }
 
-            case PrHeadKind.NoOpenPr:
-                if (!mine || cached!.Value.number is null) { return new PrDecision(null, false, null); }   // (f)
-                var cur = cached!.Value;
-                if (cur.prState is "merged" or "closed") { return new PrDecision(cur, false, null); }      // (c)
-                // (d) the PR left the file since the line last saw it open; (e) gh saw it after the node's read.
-                return new PrDecision(cur, cur.ts < answer.ReadAt.ToUnixTimeSeconds(), null);
+            case PrHeadKind.NoPr:
+                return new PrDecision(null, false, null);
 
-            default:   // (a) exactly the render's rule without the node
+            default:   // exactly the render's rule without the node
+                bool mine = cached is { } m && m.branch == branch;
                 bool refresh = cached is null || !mine || (nowTs - cached.Value.ts) >= PrCache.PrTtlSeconds;
                 return new PrDecision(mine ? cached : null, refresh, null);
         }
