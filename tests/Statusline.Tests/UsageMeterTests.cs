@@ -38,7 +38,7 @@ public class UsageMeterTests
 
     [Fact]
     public void UsageMeter_WritesTheRoundedPercent()
-        => Assert.Contains("24%", LineWidth.VisibleWidth("") == 0 ? Strip(UsageMeters.UsageMeter(23.6, null, "32", 10, TerminalPalette.Nominal)) : "");
+        => Assert.Contains("24%", Strip(UsageMeters.UsageMeter(23.6, null, "32", 10, TerminalPalette.Nominal)));
 
     [Fact]
     public void UsageMeter_DrawsTheMarkerOnlyWithAPace()
