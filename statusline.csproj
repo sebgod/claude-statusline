@@ -39,8 +39,10 @@
     <!-- SharpAstro's terminal library: ConsoleSize for the terminal width, and CellMeter / LineViewport / TerminalPalette for the
          usage bars (5.52 is the first release with them), so the pin is a floor for the bars as well. Pinned exactly, as the SharpAstro consumers do. -->
     <PackageReference Include="Console.Lib" Version="5.52.3531" />
-    <!-- ContainedProcess: gh (the PR refresh) and the self-update's trial run are started in a kill-on-close job of their own, so they end with this process however it ends. Pinned exactly. -->
-    <PackageReference Include="Node.Lib" Version="1.5.381" />
+    <!-- ContainedProcess: gh (the PR refresh) and the self-update's trial run are started in a kill-on-close job of their own, so they end with this process however it ends. Pinned exactly.
+         SharpAstro.Node is Node.Lib under the org prefix (SharpAstro/.github#20): 2.0 is Node.Lib 1.6 under the new id, the assembly and
+         the Node.Lib namespaces unchanged. -->
+    <PackageReference Include="SharpAstro.Node" Version="2.0.431" />
   </ItemGroup>
 
 </Project>
