@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Console.Lib;
+using Node.Lib.Processes;
 using DIR.Lib;
 using static Payload;
 
@@ -27,10 +28,11 @@ internal static class GitRepo
             psi.ArgumentList.Add("-C");
             psi.ArgumentList.Add(cwd);
             foreach (var a in gitArgs) { psi.ArgumentList.Add(a); }
-            using var p = Process.Start(psi);
-            if (p is null) { return null; }
-            string outp = p.StandardOutput.ReadToEnd();
-            p.StandardError.ReadToEnd();
+            // Started contained (Node.Lib), as gh is: in a --refresh-pr run this git is then in a kill-on-close job too and ends with its parent.
+            using var cp = ContainedProcess.Start(psi, new ProcessLimits { DiesWithParent = true });
+            var p = cp.Process;
+            string outp = new StreamReader(cp.StandardOutput!, Encoding.UTF8).ReadToEnd();
+            new StreamReader(cp.StandardError!, Encoding.UTF8).ReadToEnd();
             p.WaitForExit();
             return p.ExitCode == 0 ? outp.TrimEnd('\r', '\n') : null;
         }
