@@ -53,7 +53,8 @@ using static PrCache;
 //   ██▓░░┃░░░░  ⏳/📅 usage bar, drawn the way Claude's /usage draws it (Console.Lib's CellMeter): the used share
 //               filled to a quarter of a cell (a half quarter rounds up: 1.25 % is one quarter), a ░ track, and a ┃
 //               where an even pace would be by now. The ┃ is white on the fill and the bar's colour on the track (white
-//               on a Campbell yellow fill is only about 2.3:1, below the 4.5:1 the % gets: the marker is a mark, not text). Fill
+//               on a Campbell yellow fill is only about 2.3:1, below the 4.5:1 the % gets: the marker is a mark, not text), except
+//               where that colour would not read there, which turns it white as it does the % (red on Campbell). Fill
 //               past the ┃ means the window runs dry before it resets; the fill's colour says how
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
 //               The used % is always written: on the fill where it has room, else on the track. Its colour is
