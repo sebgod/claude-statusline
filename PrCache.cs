@@ -129,42 +129,40 @@ internal static class PrCache
             }
             // Started contained (Node.Lib): in a kill-on-close job of its own, so gh ends with this process however it ends.
             using var cp = ContainedProcess.Start(psi, new ProcessLimits { DiesWithParent = true });
+            cp.StandardInput?.Dispose();
+            // Read the pipes and await exit without blocking a thread. timeoutMs <= 0
+            // waits indefinitely; a positive timeout cancels the wait and kills gh so a
+            // slow/hung call can't hold up the inline cold-cache fetch (or keep the
+            // detached --refresh-pr process alive) beyond ~timeoutMs.
+            var outTask = new StreamReader(cp.StandardOutput!, Encoding.UTF8).ReadToEndAsync();
+            var errTask = new StreamReader(cp.StandardError!, Encoding.UTF8).ReadToEndAsync();
+            bool completed = true;
+            try
             {
-                cp.StandardInput?.Dispose();
-                // Read the pipes and await exit without blocking a thread. timeoutMs <= 0
-                // waits indefinitely; a positive timeout cancels the wait and kills gh so a
-                // slow/hung call can't hold up the inline cold-cache fetch (or keep the
-                // detached --refresh-pr process alive) beyond ~timeoutMs.
-                var outTask = new StreamReader(cp.StandardOutput!, Encoding.UTF8).ReadToEndAsync();
-                var errTask = new StreamReader(cp.StandardError!, Encoding.UTF8).ReadToEndAsync();
-                bool completed = true;
-                try
+                using var cts = timeoutMs > 0 ? new CancellationTokenSource(timeoutMs) : new CancellationTokenSource();
+                await cp.WaitForExitAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                completed = false;
+                try { cp.Process.Kill(true); } catch { }
+            }
+            string outp = await outTask;
+            await errTask;
+            if (completed && cp.Process.ExitCode == 0 && outp.Length > 0)
+            {
+                using var d = JsonDocument.Parse(outp);
+                var r = d.RootElement;
+                if (r.TryGetProperty("number", out var n) && n.ValueKind == JsonValueKind.Number)
                 {
-                    using var cts = timeoutMs > 0 ? new CancellationTokenSource(timeoutMs) : new CancellationTokenSource();
-                    await cp.WaitForExitAsync(cts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    completed = false;
-                    try { cp.Process.Kill(true); } catch { }
-                }
-                string outp = await outTask;
-                await errTask;
-                if (completed && cp.Process.ExitCode == 0 && outp.Length > 0)
-                {
-                    using var d = JsonDocument.Parse(outp);
-                    var r = d.RootElement;
-                    if (r.TryGetProperty("number", out var n) && n.ValueKind == JsonValueKind.Number)
+                    number = n.GetInt64();
+                    url = r.TryGetProperty("url", out var u) ? u.GetString() : null;
+                    state = Rollup(r);
+                    // gh's OPEN / MERGED / CLOSED. Given a branch, gh finds its PR in any state and prefers an open
+                    // one, so a branch whose PR merged shows that PR until another is opened from it.
+                    if (r.TryGetProperty("state", out var ps) && ps.ValueKind == JsonValueKind.String)
                     {
-                        number = n.GetInt64();
-                        url = r.TryGetProperty("url", out var u) ? u.GetString() : null;
-                        state = Rollup(r);
-                        // gh's OPEN / MERGED / CLOSED. Given a branch, gh finds its PR in any state and prefers an open
-                        // one, so a branch whose PR merged shows that PR until another is opened from it.
-                        if (r.TryGetProperty("state", out var ps) && ps.ValueKind == JsonValueKind.String)
-                        {
-                            prState = ps.GetString()?.ToLowerInvariant() ?? "open";
-                        }
+                        prState = ps.GetString()?.ToLowerInvariant() ?? "open";
                     }
                 }
             }
