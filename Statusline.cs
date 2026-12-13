@@ -75,8 +75,8 @@ const int RenderBudgetMs = 10_000;   // the longest a render may live, whatever 
 var startDir = Directory.GetCurrentDirectory();
 try { Directory.SetCurrentDirectory(Path.GetTempPath()); } catch { }
 
-// And never outlive its job: a watchdog timer (no spinning) ends the process past its budget. A refresh's gh is in the
-// kill-on-close job, so it ends with it.
+// And never outlive its job: a watchdog timer (no spinning) ends the process past its budget. A refresh's gh is started contained
+// (Node.Lib), in a kill-on-close job of its own, so it ends with it.
 var isRefresh = args.Length >= 4 && args[0] == "--refresh-pr";
 var isSelfUpdate = args is [SelfUpdate.Flag];
 using var watchdog = new System.Threading.Timer(_ => Environment.Exit(0), null,
@@ -84,18 +84,16 @@ using var watchdog = new System.Threading.Timer(_ => Environment.Exit(0), null,
 
 if (isSelfUpdate)
 {
-    // The same job as a refresh: the download's trial run ends with this process, however it ends.
-    KillOnExitJob.Join();
+    // The download's trial run is started contained, in a kill-on-close job of its own, so it ends with this process however it ends.
     return await SelfUpdate.RunAsync();
 }
 
 if (isRefresh)
 {
     // Nothing waits on this process (the render that spawned it has long exited), so it must end on
-    // its own and take its gh with it: a job that kills its members when its last handle closes ends
+    // its own and take its gh with it: gh is started contained, in a kill-on-close job of its own, which ends
     // gh however this process goes, and the timeout bounds a gh that never answers. Without both,
     // a hung gh kept the two of them alive for days, holding the repo folder open.
-    KillOnExitJob.Join();
     return await RefreshPr(repoDir: args[1], branch: args[2], cache: args[3], timeoutMs: RefreshTimeoutMs);
 }
 
