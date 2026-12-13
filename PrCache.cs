@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Console.Lib;
 using DIR.Lib;
+using Node.Lib.Processes;
 using static GitRepo;
 
 /// <summary>The branch's PR: the cache file a render reads, and the background refresh that writes it.</summary>
@@ -126,37 +127,30 @@ internal static class PrCache
             {
                 psi.ArgumentList.Add(a);
             }
-            using var p = Process.Start(psi);
-            if (p is not null)
+            // Started contained (Node.Lib): in a kill-on-close job of its own, so gh ends with this process however it ends.
+            using var cp = ContainedProcess.Start(psi, new ProcessLimits { DiesWithParent = true });
             {
-                p.StandardInput.Close();
+                cp.StandardInput?.Dispose();
                 // Read the pipes and await exit without blocking a thread. timeoutMs <= 0
                 // waits indefinitely; a positive timeout cancels the wait and kills gh so a
                 // slow/hung call can't hold up the inline cold-cache fetch (or keep the
                 // detached --refresh-pr process alive) beyond ~timeoutMs.
-                var outTask = p.StandardOutput.ReadToEndAsync();
-                var errTask = p.StandardError.ReadToEndAsync();
+                var outTask = new StreamReader(cp.StandardOutput!, Encoding.UTF8).ReadToEndAsync();
+                var errTask = new StreamReader(cp.StandardError!, Encoding.UTF8).ReadToEndAsync();
                 bool completed = true;
                 try
                 {
-                    if (timeoutMs > 0)
-                    {
-                        using var cts = new CancellationTokenSource(timeoutMs);
-                        await p.WaitForExitAsync(cts.Token);
-                    }
-                    else
-                    {
-                        await p.WaitForExitAsync();
-                    }
+                    using var cts = timeoutMs > 0 ? new CancellationTokenSource(timeoutMs) : new CancellationTokenSource();
+                    await cp.WaitForExitAsync(cts.Token);
                 }
                 catch (OperationCanceledException)
                 {
                     completed = false;
-                    try { p.Kill(true); } catch { }
+                    try { cp.Process.Kill(true); } catch { }
                 }
                 string outp = await outTask;
                 await errTask;
-                if (completed && p.ExitCode == 0 && outp.Length > 0)
+                if (completed && cp.Process.ExitCode == 0 && outp.Length > 0)
                 {
                     using var d = JsonDocument.Parse(outp);
                     var r = d.RootElement;

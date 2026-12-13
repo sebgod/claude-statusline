@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
+using Node.Lib.Processes;
 
 /// <summary>
 /// A release build replaces itself with a newer release, in the background and never in a render.
@@ -127,7 +129,7 @@ internal static class SelfUpdate
             await download.CopyToAsync(file);
         }
         if (!Sha256Of(fresh).Equals(want, StringComparison.OrdinalIgnoreCase)) { return $"{tag}: {asset} does not match its SHA256SUMS; kept {Current}"; }
-        if (DrawsALine(fresh) is { } why) { return $"{tag}: {why}; kept {Current}"; }
+        if (await DrawsALine(fresh) is { } why) { return $"{tag}: {why}; kept {Current}"; }
 
         if (File.Exists(old)) { return $"{tag}: {Path.GetFileName(old)} still runs from the last update; next check"; }
         File.Move(exe, old);
@@ -143,7 +145,7 @@ internal static class SelfUpdate
     /// <summary>Has the downloaded exe draw a line from a sample payload, as the release workflow's smoke test does: null when it
     /// did, else what went wrong. A release that cannot run here is never swapped in. The payload names no folder, so the
     /// line starts no git.</summary>
-    private static string? DrawsALine(string exe)
+    private static async Task<string?> DrawsALine(string exe)
     {
         const string Model = "self-update check";
         try
@@ -158,18 +160,24 @@ internal static class SelfUpdate
                 WorkingDirectory = Path.GetTempPath(),
             };
             psi.Environment["COLUMNS"] = "300";
-            using var p = Process.Start(psi);
-            if (p is null) { return "the download did not start"; }
-            var output = p.StandardOutput.ReadToEndAsync();
-            _ = p.StandardError.ReadToEndAsync();
-            p.StandardInput.Write("{\"workspace\":{\"current_dir\":\"\"},\"model\":{\"display_name\":\"" + Model + "\"}}");
-            p.StandardInput.Close();
-            if (!p.WaitForExit(15_000))
+            using var cp = ContainedProcess.Start(psi, new ProcessLimits { DiesWithParent = true });
+            var output = new StreamReader(cp.StandardOutput!, Encoding.UTF8).ReadToEndAsync();
+            _ = new StreamReader(cp.StandardError!, Encoding.UTF8).ReadToEndAsync();
+            using (var stdin = new StreamWriter(cp.StandardInput!, new UTF8Encoding(false)))
             {
-                try { p.Kill(true); } catch { }
+                stdin.Write("{\"workspace\":{\"current_dir\":\"\"},\"model\":{\"display_name\":\"" + Model + "\"}}");
+            }
+            try
+            {
+                using var cts = new CancellationTokenSource(15_000);
+                await cp.WaitForExitAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { cp.Process.Kill(true); } catch { }
                 return "the download did not finish drawing a line";
             }
-            return output.Result.Contains(Model, StringComparison.Ordinal) ? null : "the download drew no line";
+            return (await output).Contains(Model, StringComparison.Ordinal) ? null : "the download drew no line";
         }
         catch (Exception ex) { return $"the download would not run: {ex.Message}"; }
     }

@@ -11,8 +11,8 @@ briefs, so it stays short. `README.md` says what the status line shows and how i
   outside the plane.
 - The repo is one NativeAOT console exe for Windows (x64 and arm64): `Statusline.cs` (the render, and the background
   `--refresh-pr` and `--self-update` modes) and `SelfUpdate.cs`. Its libraries come from nuget.org, pinned exactly in
-  `statusline.csproj` (Console.Lib); there is no sibling switch, so a plane restores the packages, as CI does. A change a
-  library needs is its own flight in that repo (SharpAstro/Console.Lib today; SharpAstro/Node.Lib is the library the coming gh fallback flight will bring in), taken
+  `statusline.csproj` (Console.Lib and Node.Lib); there is no sibling switch, so a plane restores the packages, as CI does. A change a
+  library needs is its own flight in that repo (SharpAstro/Console.Lib and SharpAstro/Node.Lib), taken
   here by a pin bump once it is published.
 - **The live status line is not yours.** Every Claude Code session on the machine runs
   `~/.claude/statusline/bin/statusline.exe`. Never run `update.sh` (it publishes and swaps that exe), never write under
@@ -55,8 +55,8 @@ echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5
   so read its log when a change adds a package. A local publish needs vswhere on `PATH` (`C:\Program Files (x86)\Microsoft Visual
   Studio\Installer`).
 - **A render never waits on the network.** Anything network-bound runs in a background spawn of this exe and leaves a cache
-  the next render reads, as the PR segment does. Every process ends by itself: the watchdog bounds a run, a child joins the
-  kill-on-close job, and neither the render nor the exe's own working directory is a repo folder (a held folder pins worktrees against
+  the next render reads, as the PR segment does. Every process ends by itself: the watchdog bounds a run, a child is started through Node.Lib
+  `ContainedProcess` (a kill-on-close job of its own), and neither the render nor the exe's own working directory is a repo folder (a held folder pins worktrees against
   removal). One exception: the PR refresh runs `gh` from TEMP only when origin is a GitHub URL; with any other origin it
   runs from the repo folder, so `gh` can hold it for up to `RefreshTimeoutMs` (30 s).
 
