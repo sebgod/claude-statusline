@@ -21,6 +21,11 @@ using static PrCache;
 //   --refresh-pr   background mode: run `gh` for the branch's PR + CI rollup and
 //                  write the cache file, then exit (spawned detached by the
 //                  render path so the status line never blocks on the network).
+//                  The render asks pilot's pr-heads.json first (STATUSLINE_PR_HEADS
+//                  replaces its path): a read of the repo under 3 minutes old answers
+//                  with no gh. gh is the fallback (no node, no fresh read, a non-GitHub
+//                  origin), and runs once when a PR the line saw open leaves the file,
+//                  to learn whether it merged or closed.
 //   --self-update  background mode, release builds only: take a newer release's exe
 //                  in place of this one (SelfUpdate.cs; spawned by a render at most
 //                  once an hour).
@@ -218,7 +223,8 @@ using (doc)
     }
     if (branchSeg.Length > 0) { segments.Add(branchSeg); }
 
-    // --- GitHub PR for this branch (cached; refreshed in the background) ---
+    // --- GitHub PR for this branch (from pilot's pr-heads.json when the node read the repo in the last 3 minutes,
+    //     else cached and refreshed in the background by gh) ---
     // #<number> as an OSC 8 link to the PR. Open, it is coloured by the CI rollup
     // (green=pass, yellow=pending, red=fail, grey=no checks); merged, 🔀 and GitHub's purple;
     // closed without merging, 🚫 and grey.
@@ -231,17 +237,23 @@ using (doc)
         // background when the entry is missing/stale. The number appears one repaint
         // after a branch is first seen — acceptable, since a synchronous fetch would
         // stall the prompt by that whole ~1-2s on every newly-seen branch.
+        // The node's pr-heads.json is asked first (PrHeads.cs): when it holds a fresh read of the repo, it answers without
+        // gh, and gh runs only when the node has no fresh answer or a PR the line saw open has left the file (PrHeads.Decide).
+        // The file is read once, never waited for.
         string cache = CachePath(originUrl, branch);
         var cached = ReadCache(cache);
-        bool needRefresh = cached is null || cached.Value.branch != branch
-            || (now - cached.Value.ts) >= PrTtlSeconds;
+        var answer = PrHeads.RepoOf(originUrl) is { } headsRepo
+            ? PrHeads.Read(PrHeads.FilePath(Environment.GetEnvironmentVariable(PrHeads.OverrideVariable)), headsRepo, branch, DateTimeOffset.FromUnixTimeSeconds(now))
+            : PrHeadAnswer.Unknown;
+        var decision = PrHeads.Decide(answer, cached, branch, DateTimeOffset.FromUnixTimeSeconds(now));
+        if (decision.Write is { } toWrite) { try { WriteCache(cache, toWrite); } catch { } }
         long lastSpawn = FileMtimeUnix(cache + ".at");
-        if (needRefresh && (now - lastSpawn) >= PrSpawnGuard)
+        if (decision.Refresh && (now - lastSpawn) >= PrSpawnGuard)
         {
             try { File.WriteAllText(cache + ".at", ""); } catch { }
             SpawnRefresh(cwd, branch, cache);
         }
-        if (cached is { } c && c.branch == branch && c.number is long num)
+        if (decision.Draw is { } c && c.branch == branch && c.number is long num)
         {
             // A PR that is no longer open says so ahead of its number, in its state's colour: its checks no longer
             // matter. The icon is inside the link, so it opens the PR too.
