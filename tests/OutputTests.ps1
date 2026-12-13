@@ -11,6 +11,10 @@
   A git ref to build as well (from `git archive` of it). Every case is then also run through that build, and the two
   exes must print byte-identical lines: the proof that a refactor draws what the code before it drew.
 
+The PR segment cases that read a crafted pilot pr-heads.json (STATUSLINE_PR_HEADS, a path in the run's own folder) skip the
+-ReferenceRef byte comparison: a reference build from before the change cannot read the file, so it would draw from the
+cache alone. Every other case, which has no such file, is still compared.
+
 Stamp: a file statusline.update.txt is touched beside each exe under test (a release build checks for updates hourly), so
 pass a copy, never the live ~/.claude/statusline exe.
 
@@ -139,8 +143,10 @@ try {
         Stamp-NoUpdate $refExe
     }
 
+    $headsPath = Join-Path $root 'pr-heads.json'
     $baseEnv = @{
         TEMP = $tempDir; TMP = $tempDir; CLAUDE_CONFIG_DIR = $configDir; COLUMNS = '500'
+        STATUSLINE_PR_HEADS = $headsPath   # a path that does not exist unless a case writes it: no case reads the live node's file
         WT_SESSION = $null; WT_PROFILE_ID = $null; TERM_PROGRAM = $null
         CLAUDE_CODE_AUTO_COMPACT_WINDOW = $null; CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = $null
     }
@@ -172,8 +178,10 @@ try {
     # Must / MustNot entries: a plain string is a literal in the raw output (escapes included); "re:" a regex on the raw
     # output; "t:" a literal and "tre:" a regex on the output with its escape sequences stripped.
     $cases = [System.Collections.Generic.List[object]]::new()
-    function Add-Case([string] $Name, $Stdin, [string[]] $Must = @(), [string[]] $MustNot = @(), [int] $Columns = 500, [hashtable] $Env = @{}, [scriptblock] $Setup, [switch] $Silent) {
-        $cases.Add([pscustomobject]@{ Name = $Name; Stdin = $Stdin; Must = $Must; MustNot = $MustNot; Columns = $Columns; Env = $Env; Setup = $Setup; Silent = [bool]$Silent })
+    function Add-Case([string] $Name, $Stdin, [string[]] $Must = @(), [string[]] $MustNot = @(), [int] $Columns = 500, [hashtable] $Env = @{}, [scriptblock] $Setup, [switch] $Silent, [switch] $NoSpawn, [switch] $NoRef) {
+        # NoSpawn: the branch's cache and its .at stamp are cleared before the run (the Setup then writes what the case needs),
+        # and the case fails when a .at stamp exists after it: no refresh was started. NoRef: skip the -ReferenceRef comparison.
+        $cases.Add([pscustomobject]@{ Name = $Name; Stdin = $Stdin; Must = $Must; MustNot = $MustNot; Columns = $Columns; Env = $Env; Setup = $Setup; Silent = [bool]$Silent; NoSpawn = [bool]$NoSpawn; NoRef = [bool]$NoRef })
     }
 
     Add-Case 'empty stdin prints nothing' '' -Silent
@@ -276,14 +284,27 @@ try {
 
     # The cache is keyed by the origin URL and the branch, and fresh (ts = now, spawn stamp touched), so the render
     # starts no refresh: no gh, no network. Written before each run, so the entry is never stale however long the table takes.
-    $writePrCache = { param([string] $Branch, [hashtable] $Entry)
+    $prCachePath = { param([string] $Branch)
         $sha = [System.Security.Cryptography.SHA1]::HashData([System.Text.Encoding]::UTF8.GetBytes("https://github.com/example/repo.git`n$Branch"))
-        $name = 'claude-sl-pr-' + [Convert]::ToHexString($sha).Substring(0, 12) + '.json'
-        $path = Join-Path $tempDir $name
+        Join-Path $tempDir ('claude-sl-pr-' + [Convert]::ToHexString($sha).Substring(0, 12) + '.json')
+    }
+    $writePrCache = { param([string] $Branch, [hashtable] $Entry, [switch] $NoStamp)
+        $path = & $prCachePath $Branch
         $e = [ordered]@{ branch = $Branch; ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
         foreach ($k in $Entry.Keys) { $e[$k] = $Entry[$k] }
         [System.IO.File]::WriteAllText($path, ($e | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
-        [System.IO.File]::WriteAllText("$path.at", '')
+        if (-not $NoStamp) { [System.IO.File]::WriteAllText("$path.at", '') }
+    }
+    # The node's file, as pilot writes it (version 1): the repo's readAt is $AgeSeconds old, its heads are branch -> @{ number; url; checks }.
+    # $Raw replaces the whole file's text; $Repo is the key the heads are under.
+    $writeHeads = { param([hashtable] $Heads = @{}, [int] $AgeSeconds = 5, [int] $Version = 1, [string] $Repo = 'example/repo', [string] $Raw)
+        $text = $Raw
+        if (-not $text) {
+            $readAt = [DateTimeOffset]::UtcNow.AddSeconds(-$AgeSeconds).ToString('o')
+            $doc = [ordered]@{ version = $Version; writtenAt = [DateTimeOffset]::UtcNow.ToString('o'); repos = @{ $Repo = [ordered]@{ readAt = $readAt; heads = $Heads } } }
+            $text = $doc | ConvertTo-Json -Depth 8 -Compress
+        }
+        [System.IO.File]::WriteAllText($headsPath, $text, [System.Text.UTF8Encoding]::new($false))
     }
     $prUrl = 'https://github.com/example/repo/pull/12'
     $link = { param($inner) "$E]8;;$prUrl$E\$inner$E]8;;$E\" }
@@ -298,6 +319,29 @@ try {
     Add-Case 'PR cache with no number shows no PR segment' $featurePayload @() @('t:#12') -Setup { & $writePrCache 'feature/x' @{ state = 'none' } }
     Add-Case 'branch name links to its GitHub page' $featurePayload @("$E]8;;https://github.com/example/repo/tree/feature/x$E\$E[32mfeature/x$E[0m$E]8;;$E\") @() -Setup { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass' } }
     Add-Case 'default branch: no PR segment' $mainPayload @("$E]8;;https://github.com/example/repo/tree/main$E\") @('t:#12', $Merged, $Closed) -Setup { & $writePrCache 'main' @{ number = 12; url = $prUrl; state = 'pass' } }
+
+    # PR segment from the node's file (STATUSLINE_PR_HEADS). Rule (d), a PR that left the file starts one refresh, is left to
+    # PrHeadsTests: a case for it would start a real gh. These cases skip the reference comparison (NoRef).
+    $none = @{}
+    foreach ($row in @(@('passing', '32'), @('pending', '33'), @('failing', '31'), @('none', '90'))) {
+        $checks = $row[0]; $col = $row[1]
+        $setup = { & $writeHeads @{ 'feature/x' = @{ number = 12; url = $prUrl; checks = $checks } } }.GetNewClosure()
+        Add-Case "heads: fresh file, open PR, checks $checks, no spawn" $featurePayload @((& $link "$E[${col}m#12$E[0m")) @($Merged, $Closed, 't:#77') -Setup $setup -NoSpawn -NoRef
+    }
+    Add-Case 'heads: no open PR, cache says merged: merge icon, purple, no spawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @($Closed) -NoSpawn -NoRef -Setup {
+        & $writeHeads $none; & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'merged' } -NoStamp }
+    Add-Case 'heads: no open PR, cache says closed: no-entry icon, grey, no spawn' $featurePayload @((& $link "$Closed$E[90m#12$E[0m")) @($Merged, '38;5;135') -NoSpawn -NoRef -Setup {
+        & $writeHeads $none; & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'closed' } -NoStamp }
+    Add-Case 'heads: no open PR and no cache: no PR segment, no spawn' $featurePayload @() @('t:#', $Merged, $Closed) -NoSpawn -NoRef -Setup { & $writeHeads $none }
+    $other = @{ 'feature/x' = @{ number = 77; url = 'https://github.com/example/repo/pull/77'; checks = 'passing' } }
+    $mergedCache = { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'merged' } }
+    Add-Case 'heads fallback: file missing, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { $mergedCache.Invoke() | Out-Null }
+    Add-Case 'heads fallback: readAt 10 minutes old, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads $other -AgeSeconds 600; $mergedCache.Invoke() | Out-Null }
+    Add-Case 'heads fallback: version 2, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads $other -Version 2; $mergedCache.Invoke() | Out-Null }
+    Add-Case 'heads fallback: not JSON, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads -Raw 'not json {'; $mergedCache.Invoke() | Out-Null }
+    Add-Case 'heads fallback: repo absent from the file, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads $other -Repo 'other/repo'; $mergedCache.Invoke() | Out-Null }
+    Add-Case 'heads: fresh file with open #77 beats a cache saying #12 merged' $featurePayload @((& $link "$E[32m#77$E[0m").Replace($prUrl, 'https://github.com/example/repo/pull/77')) @('t:#12', $Merged) -NoSpawn -NoRef -Setup {
+        & $writeHeads $other; & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'merged' } -NoStamp }
 
     # ---- run -------------------------------------------------------------------------------------------------------
     function Test-Fragment([string] $Raw, [string] $Spec) {
@@ -314,8 +358,11 @@ try {
         $count++
         $env2 = Merge $baseEnv $case.Env @{ COLUMNS = "$($case.Columns)" }
         $problems = [System.Collections.Generic.List[string]]::new()
+        Remove-Item -Force $headsPath -ErrorAction SilentlyContinue   # no case sees the file of the one before
+        if ($case.NoSpawn) { $pc = & $prCachePath 'feature/x'; Remove-Item -Force $pc, "$pc.at" -ErrorAction SilentlyContinue }
         if ($case.Setup) { & $case.Setup }
         $r = Invoke-Exe $Exe $case.Stdin $env2
+        if ($case.NoSpawn -and (Test-Path "$(& $prCachePath 'feature/x').at")) { $problems.Add('a refresh was started (the .at stamp exists)') }
         if ($r.Exit -ne 0) { $problems.Add("exit code $($r.Exit)") }
         if ($case.Silent) { if ($r.Text.Length -ne 0) { $problems.Add("expected no output, got: $(Show $r.Text)") } }
         elseif ($r.Text.Length -eq 0) { $problems.Add('no output') }
@@ -323,7 +370,7 @@ try {
         foreach ($m in $case.MustNot) { if (Test-Fragment $r.Text $m) { $problems.Add("must not contain: $(Show $m)") } }
         if ($case.Columns -lt 500 -and -not $case.Silent -and (VisibleWidth $r.Text) -gt ($case.Columns - 1)) { $problems.Add("line is $(VisibleWidth $r.Text) columns wide, budget $($case.Columns - 1)") }
 
-        if ($refExe) {
+        if ($refExe -and -not $case.NoRef) {
             $same = $false
             for ($try = 1; $try -le 2 -and -not $same; $try++) {
                 # The peak countdown can cross a minute between two runs: a differing pair is run once more.

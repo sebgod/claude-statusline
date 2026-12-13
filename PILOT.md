@@ -20,8 +20,9 @@ briefs, so it stays short. `README.md` says what the status line shows and how i
   GitHub for a newer release and replaces itself (`SelfUpdate.cs`). A plane's build is `1.0.0` and never does.
 - **A render touches shared files**, so a check runs it with its own: `rate-limits.json` goes to `CLAUDE_CONFIG_DIR` (pilot's
   node reads the real one), and the PR cache and spawn stamps go to `TMP`/`TEMP` (every live session shares them). A
-  payload whose `current_dir` is a repo with an origin, on a branch other than its default starts a background `gh` (network, a
-  GraphQL point): point it at a scratch folder unless the PR segment is what the change is about.
+  render also reads the live node's `pr-heads.json`, which a check never writes: a check points `STATUSLINE_PR_HEADS` at a
+  crafted file. A payload in a repo starts a background `gh` (network, a GraphQL point) only when that file has no fresh read
+  of the repo: point it at a scratch folder unless the PR segment is what the change is about.
 - Never wait with a job that sleeps or polls: use `pilot leg wait --for-file <path>` and end the turn. A build here takes
   seconds and a render less, but the node's shell hook treats any `dotnet build` in your own shell as long, so a build
   goes through `pilot run -- <command>` like anything else long.
