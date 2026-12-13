@@ -11,6 +11,9 @@
   A git ref to build as well (from `git archive` of it). Every case is then also run through that build, and the two
   exes must print byte-identical lines: the proof that a refactor draws what the code before it drew.
 
+Stamp: a file statusline.update.txt is touched beside each exe under test (a release build checks for updates hourly), so
+pass a copy, never the live ~/.claude/statusline exe.
+
 Isolation: every run gets its own folder under the runner temp, removed at the end. The child's TEMP and TMP (the PR
 cache, the render's working folder) and CLAUDE_CONFIG_DIR (rate-limits.json is written there, settings.json read there)
 point into it, so the real ~/.claude is never touched. COLUMNS is set on every case. The terminal variables are removed
@@ -273,7 +276,7 @@ try {
 
     # The cache is keyed by the origin URL and the branch, and fresh (ts = now, spawn stamp touched), so the render
     # starts no refresh: no gh, no network. Written before each run, so the entry is never stale however long the table takes.
-    function Write-PrCache([string] $Branch, [hashtable] $Entry) {
+    $writePrCache = { param([string] $Branch, [hashtable] $Entry)
         $sha = [System.Security.Cryptography.SHA1]::HashData([System.Text.Encoding]::UTF8.GetBytes("https://github.com/example/repo.git`n$Branch"))
         $name = 'claude-sl-pr-' + [Convert]::ToHexString($sha).Substring(0, 12) + '.json'
         $path = Join-Path $tempDir $name
@@ -286,15 +289,15 @@ try {
     $link = { param($inner) "$E]8;;$prUrl$E\$inner$E]8;;$E\" }
     foreach ($row in @(@('pass', '32'), @('pending', '33'), @('fail', '31'), @('none', '90'))) {
         $state = $row[0]; $col = $row[1]
-        $setup = { Write-PrCache 'feature/x' @{ number = 12; url = $prUrl; state = $state; prState = 'open' } }.GetNewClosure()
+        $setup = { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = $state; prState = 'open' } }.GetNewClosure()
         Add-Case "PR open, checks $state" $featurePayload @((& $link "$E[${col}m#12$E[0m")) @($Merged, $Closed) -Setup $setup
     }
-    Add-Case 'PR merged: merge icon and purple' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @($Closed) -Setup { Write-PrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'merged' } }
-    Add-Case 'PR closed: no-entry icon and grey' $featurePayload @((& $link "$Closed$E[90m#12$E[0m")) @($Merged, '38;5;135', "$E[32m#12") -Setup { Write-PrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'closed' } }
-    Add-Case 'PR cache without prState reads as open' $featurePayload @((& $link "$E[32m#12$E[0m")) @($Merged, $Closed) -Setup { Write-PrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass' } }
-    Add-Case 'PR cache with no number shows no PR segment' $featurePayload @() @('t:#12') -Setup { Write-PrCache 'feature/x' @{ state = 'none' } }
-    Add-Case 'branch name links to its GitHub page' $featurePayload @("$E]8;;https://github.com/example/repo/tree/feature/x$E\$E[32mfeature/x$E[0m$E]8;;$E\") @() -Setup { Write-PrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass' } }
-    Add-Case 'default branch: no PR segment' $mainPayload @("$E]8;;https://github.com/example/repo/tree/main$E\") @('t:#12', $Merged, $Closed) -Setup { Write-PrCache 'main' @{ number = 12; url = $prUrl; state = 'pass' } }
+    Add-Case 'PR merged: merge icon and purple' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @($Closed) -Setup { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'merged' } }
+    Add-Case 'PR closed: no-entry icon and grey' $featurePayload @((& $link "$Closed$E[90m#12$E[0m")) @($Merged, '38;5;135', "$E[32m#12") -Setup { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'closed' } }
+    Add-Case 'PR cache without prState reads as open' $featurePayload @((& $link "$E[32m#12$E[0m")) @($Merged, $Closed) -Setup { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass' } }
+    Add-Case 'PR cache with no number shows no PR segment' $featurePayload @() @('t:#12') -Setup { & $writePrCache 'feature/x' @{ state = 'none' } }
+    Add-Case 'branch name links to its GitHub page' $featurePayload @("$E]8;;https://github.com/example/repo/tree/feature/x$E\$E[32mfeature/x$E[0m$E]8;;$E\") @() -Setup { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass' } }
+    Add-Case 'default branch: no PR segment' $mainPayload @("$E]8;;https://github.com/example/repo/tree/main$E\") @('t:#12', $Merged, $Closed) -Setup { & $writePrCache 'main' @{ number = 12; url = $prUrl; state = 'pass' } }
 
     # ---- run -------------------------------------------------------------------------------------------------------
     function Test-Fragment([string] $Raw, [string] $Spec) {
