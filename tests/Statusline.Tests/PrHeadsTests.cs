@@ -7,12 +7,12 @@ public class PrHeadsTests
 
     private static string At(int secondsAgo) => Now.AddSeconds(-secondsAgo).ToString("O");
 
-    private static string File1(string heads, string? readAt = null, string repoKey = "SharpAstro/pilot", string version = "1")
+    private static string File1(string heads, string? readAt = null, string repoKey = "SharpAstro/pilot", string version = "2")
         => "{\"version\":" + version + ",\"writtenAt\":\"" + At(0) + "\",\"node\":\"DE1\",\"repos\":{\"" + repoKey + "\":{\"readAt\":"
            + (readAt is null ? "\"" + At(5) + "\"" : readAt) + ",\"readBy\":\"DE1\",\"heads\":{" + heads + "}}}}";
 
-    private static string Head(string branch, string checks, string number = "7")
-        => "\"" + branch + "\":{\"number\":" + number + ",\"url\":\"https://github.com/SharpAstro/pilot/pull/7\",\"checks\":\"" + checks + "\",\"label\":\"x\"}";
+    private static string Head(string branch, string checks, string number = "7", string state = "open")
+        => "\"" + branch + "\":{\"number\":" + number + ",\"url\":\"https://github.com/SharpAstro/pilot/pull/7\",\"state\":\"" + state + "\",\"checks\":\"" + checks + "\",\"label\":\"x\"}";
 
     private static PrHeadAnswer Look(string json, string repo = "SharpAstro/pilot", string branch = "flight/x")
         => PrHeads.Lookup(json, repo, branch, Now);
@@ -33,15 +33,15 @@ public class PrHeadsTests
     }
 
     [Fact]
-    public void Lookup_EmptyHeadsIsNoOpenPr()
+    public void Lookup_EmptyHeadsIsNoPr()
     {
         var a = Look(File1(""));
-        Assert.Equal(PrHeadKind.NoOpenPr, a.Kind);
+        Assert.Equal(PrHeadKind.NoPr, a.Kind);
         Assert.Equal(Now.AddSeconds(-5), a.ReadAt);
     }
 
     [Fact]
-    public void Lookup_OtherBranchIsNoOpenPr() => Assert.Equal(PrHeadKind.NoOpenPr, Look(File1(Head("flight/y", "passing"))).Kind);
+    public void Lookup_OtherBranchIsNoPr() => Assert.Equal(PrHeadKind.NoPr, Look(File1(Head("flight/y", "passing"))).Kind);
 
     [Fact]
     public void Lookup_MissingRepoIsUnknown() => Assert.Equal(PrHeadKind.Unknown, Look(File1(""), repo: "other/repo").Kind);
@@ -50,7 +50,7 @@ public class PrHeadsTests
     public void Lookup_RepoInOtherCaseIsFound() => Assert.Equal(PrHeadKind.Open, Look(File1(Head("flight/x", "passing"), repoKey: "sharpastro/PILOT")).Kind);
 
     [Fact]
-    public void Lookup_BranchInOtherCaseIsNotFound() => Assert.Equal(PrHeadKind.NoOpenPr, Look(File1(Head("Flight/X", "passing"))).Kind);
+    public void Lookup_BranchInOtherCaseIsNotFound() => Assert.Equal(PrHeadKind.NoPr, Look(File1(Head("Flight/X", "passing"))).Kind);
 
     [Fact]
     public void Lookup_FreshnessIsTheReadAtOfTheRepo()
@@ -71,9 +71,10 @@ public class PrHeadsTests
         => Assert.Equal(PrHeadKind.Unknown, Look(File1(Head("flight/x", "passing"), readAt)).Kind);
 
     [Theory]
-    [InlineData("2")]
-    [InlineData("\"1\"")]
-    [InlineData("1.5")]
+    [InlineData("1")]
+    [InlineData("3")]
+    [InlineData("\"2\"")]
+    [InlineData("2.5")]
     public void Lookup_OtherVersionIsUnknown(string version)
         => Assert.Equal(PrHeadKind.Unknown, Look(File1(Head("flight/x", "passing"), version: version)).Kind);
 
@@ -82,19 +83,59 @@ public class PrHeadsTests
         => Assert.Equal(PrHeadKind.Unknown, Look("{\"repos\":{\"SharpAstro/pilot\":{\"readAt\":\"" + At(1) + "\",\"heads\":{}}}}").Kind);
 
     [Fact]
-    public void Lookup_MissingReposIsUnknown() => Assert.Equal(PrHeadKind.Unknown, Look("{\"version\":1}").Kind);
+    public void Lookup_MissingReposIsUnknown() => Assert.Equal(PrHeadKind.Unknown, Look("{\"version\":2}").Kind);
 
     [Theory]
     [InlineData("not json")]
     [InlineData("")]
-    [InlineData("{\"version\":1,\"repos\":{\"SharpAstro/pi")]
+    [InlineData("{\"version\":2,\"repos\":{\"SharpAstro/pi")]
     [InlineData("[1]")]
     public void Lookup_NotUsableJsonIsUnknown(string text) => Assert.Equal(PrHeadKind.Unknown, Look(text).Kind);
+
+    [Theory]
+    [InlineData("merged")]
+    [InlineData("closed")]
+    public void Lookup_MergedAndClosedAreDrawnFromTheFile(string state)
+    {
+        var kind = state == "merged" ? PrHeadKind.Merged : PrHeadKind.Closed;
+        // closedAt is present and ignored; merged and closed heads carry no checks.
+        var a = Look(File1("\"flight/x\":{\"number\":7,\"url\":\"u\",\"state\":\"" + state + "\",\"closedAt\":\"2026-12-10T02:40:39+00:00\"}"));
+        Assert.Equal(kind, a.Kind);
+        Assert.Equal(7, a.Number);
+        Assert.Equal("u", a.Url);
+    }
+
+    [Theory]
+    [InlineData("\"draft\"")]
+    [InlineData("\"\"")]
+    [InlineData("1")]
+    public void Lookup_UnknownStateIsUnknownNeverOpen(string state)
+        => Assert.Equal(PrHeadKind.Unknown, Look(File1("\"flight/x\":{\"number\":7,\"url\":\"u\",\"state\":" + state + ",\"checks\":\"passing\"}")).Kind);
+
+    [Fact]
+    public void Lookup_HeadWithoutStateIsUnknown()
+        => Assert.Equal(PrHeadKind.Unknown, Look(File1("\"flight/x\":{\"number\":7,\"url\":\"u\",\"checks\":\"passing\"}")).Kind);
+
+    [Fact]
+    public void Read_MissingFileIsUnknownAndAWrittenFileIsRead()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "prheads-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Combine(dir, "pr-heads.json");
+            Assert.Equal(PrHeadKind.Unknown, PrHeads.Read(path, "SharpAstro/pilot", "flight/x", Now).Kind);
+            File.WriteAllText(path, File1(Head("flight/x", "passing")));
+            Assert.Equal(PrHeadKind.Open, PrHeads.Read(path, "SharpAstro/pilot", "flight/x", Now).Kind);
+            Assert.Equal(PrHeadKind.Unknown, PrHeads.Read(dir, "SharpAstro/pilot", "flight/x", Now).Kind);   // a folder is unreadable
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 
     [Fact]
     public void Lookup_HeadWithoutNumberIsUnknown()
     {
-        Assert.Equal(PrHeadKind.Unknown, Look(File1("\"flight/x\":{\"url\":\"u\",\"checks\":\"passing\"}")).Kind);
+        Assert.Equal(PrHeadKind.Unknown, Look(File1("\"flight/x\":{\"url\":\"u\",\"state\":\"open\",\"checks\":\"passing\"}")).Kind);
         Assert.Equal(PrHeadKind.Unknown, Look(File1(Head("flight/x", "passing", "\"7\""))).Kind);
     }
 
@@ -124,7 +165,7 @@ public class PrHeadsTests
         => (branch, number, url, state, prState, ts == 0 ? NowTs - 10 : ts);
 
     private static PrHeadAnswer Open(string checks = "pass", string? url = "u") => new(PrHeadKind.Open, 7, url, checks, Now.AddSeconds(-5));
-    private static PrHeadAnswer NoOpen() => new(PrHeadKind.NoOpenPr, ReadAt: Now.AddSeconds(-5));
+    private static PrHeadAnswer NoPr() => new(PrHeadKind.NoPr, ReadAt: Now.AddSeconds(-5));
 
     [Fact]
     public void Decide_A_UnknownKeepsTodaysRule()
@@ -163,39 +204,27 @@ public class PrHeadsTests
         Assert.NotNull(d.Draw);
     }
 
-    [Fact]
-    public void Decide_C_MergedOrClosedInTheCacheIsDrawnWithoutRefresh()
+    [Theory]
+    [InlineData("merged")]
+    [InlineData("closed")]
+    public void Decide_MergedOrClosedInTheFileIsDrawnWithoutRefreshAndCached(string prState)
     {
-        foreach (var s in new[] { "merged", "closed" })
-        {
-            var d = Decide(NoOpen(), Entry(prState: s));
-            Assert.Equal(Entry(prState: s), d.Draw); Assert.False(d.Refresh); Assert.Null(d.Write);
-        }
+        var kind = prState == "merged" ? PrHeadKind.Merged : PrHeadKind.Closed;
+        var a = new PrHeadAnswer(kind, 7, "u", ReadAt: Now.AddSeconds(-5));
+        var d = Decide(a, null);
+        Assert.False(d.Refresh);
+        Assert.Equal(("flight/x", (long?)7, "u", "none", prState, NowTs), d.Draw);
+        Assert.Equal(d.Draw, d.Write);
+        Assert.NotNull(Decide(a, Entry()).Write);                 // the cache said open
+        Assert.Null(Decide(a, Entry(prState: prState, state: "none")).Write);   // already what the file says
     }
 
     [Fact]
-    public void Decide_D_OpenInTheCacheOlderThanTheReadRefreshesOnceAndDrawsTheCache()
+    public void Decide_NoPrInAFreshReadDrawsNothingAndNeverRefreshes()
     {
-        var d = Decide(NoOpen(), Entry(ts: NowTs - 30));
-        Assert.Equal(Entry(ts: NowTs - 30), d.Draw); Assert.True(d.Refresh); Assert.Null(d.Write);
-    }
-
-    [Fact]
-    public void Decide_E_OpenInTheCacheSeenAfterTheReadIsDrawnWithoutRefresh()
-    {
-        foreach (long ts in new[] { NowTs - 5, NowTs - 2 })
+        foreach (var c in new (string, long?, string?, string, string, long)?[] { null, Entry(branch: "other"), Entry(), Entry(ts: NowTs - 300), Entry(prState: "merged") })
         {
-            var d = Decide(NoOpen(), Entry(ts: ts));
-            Assert.Equal(Entry(ts: ts), d.Draw); Assert.False(d.Refresh); Assert.Null(d.Write);
-        }
-    }
-
-    [Fact]
-    public void Decide_F_NoOpenPrAndNothingForTheBranchDrawsNothing()
-    {
-        foreach (var c in new (string, long?, string?, string, string, long)?[] { null, Entry(branch: "other"), Entry(number: null) })
-        {
-            var d = PrHeads.Decide(NoOpen(), c, "flight/x", Now);
+            var d = PrHeads.Decide(NoPr(), c, "flight/x", Now);
             Assert.Null(d.Draw); Assert.False(d.Refresh); Assert.Null(d.Write);
         }
     }

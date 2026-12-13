@@ -295,9 +295,10 @@ try {
         [System.IO.File]::WriteAllText($path, ($e | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
         if (-not $NoStamp) { [System.IO.File]::WriteAllText("$path.at", '') }
     }
-    # The node's file, as pilot writes it (version 1): the repo's readAt is $AgeSeconds old, its heads are branch -> @{ number; url; checks }.
+    # The node's file, as pilot writes it (version 2): the repo's readAt is $AgeSeconds old, its heads are branch -> @{ number; url; state; checks }
+    # (state is open, merged or closed; checks only for open).
     # $Raw replaces the whole file's text; $Repo is the key the heads are under.
-    $writeHeads = { param([hashtable] $Heads = @{}, [int] $AgeSeconds = 5, [int] $Version = 1, [string] $Repo = 'example/repo', [string] $Raw)
+    $writeHeads = { param([hashtable] $Heads = @{}, [int] $AgeSeconds = 5, [int] $Version = 2, [string] $Repo = 'example/repo', [string] $Raw)
         $text = $Raw
         if (-not $text) {
             $readAt = [DateTimeOffset]::UtcNow.AddSeconds(-$AgeSeconds).ToString('o')
@@ -320,24 +321,24 @@ try {
     Add-Case 'branch name links to its GitHub page' $featurePayload @("$E]8;;https://github.com/example/repo/tree/feature/x$E\$E[32mfeature/x$E[0m$E]8;;$E\") @() -Setup { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass' } }
     Add-Case 'default branch: no PR segment' $mainPayload @("$E]8;;https://github.com/example/repo/tree/main$E\") @('t:#12', $Merged, $Closed) -Setup { & $writePrCache 'main' @{ number = 12; url = $prUrl; state = 'pass' } }
 
-    # PR segment from the node's file (STATUSLINE_PR_HEADS). Rule (d), a PR that left the file starts one refresh, is left to
-    # PrHeadsTests: a case for it would start a real gh. These cases skip the reference comparison (NoRef).
+    # PR segment from the node's file (STATUSLINE_PR_HEADS). The file is version 2: open, merged and closed heads
+    # are drawn from it with no gh. These cases skip the reference comparison (NoRef).
     $none = @{}
     foreach ($row in @(@('passing', '32'), @('pending', '33'), @('failing', '31'), @('none', '90'))) {
         $checks = $row[0]; $col = $row[1]
-        $setup = { & $writeHeads @{ 'feature/x' = @{ number = 12; url = $prUrl; checks = $checks } } }.GetNewClosure()
+        $setup = { & $writeHeads @{ 'feature/x' = @{ number = 12; url = $prUrl; state = 'open'; checks = $checks } } }.GetNewClosure()
         Add-Case "heads: fresh file, open PR, checks $checks, no spawn" $featurePayload @((& $link "$E[${col}m#12$E[0m")) @($Merged, $Closed, 't:#77') -Setup $setup -NoSpawn -NoRef
     }
-    Add-Case 'heads: no open PR, cache says merged: merge icon, purple, no spawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @($Closed) -NoSpawn -NoRef -Setup {
-        & $writeHeads $none; & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'merged' } -NoStamp }
-    Add-Case 'heads: no open PR, cache says closed: no-entry icon, grey, no spawn' $featurePayload @((& $link "$Closed$E[90m#12$E[0m")) @($Merged, '38;5;135') -NoSpawn -NoRef -Setup {
-        & $writeHeads $none; & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'closed' } -NoStamp }
-    Add-Case 'heads: no open PR and no cache: no PR segment, no spawn' $featurePayload @() @('t:#', $Merged, $Closed) -NoSpawn -NoRef -Setup { & $writeHeads $none }
-    $other = @{ 'feature/x' = @{ number = 77; url = 'https://github.com/example/repo/pull/77'; checks = 'passing' } }
+    $mergedHead = @{ 'feature/x' = @{ number = 12; url = $prUrl; state = 'merged'; closedAt = '2026-12-10T02:40:39+00:00' } }
+    $closedHead = @{ 'feature/x' = @{ number = 12; url = $prUrl; state = 'closed'; closedAt = '2026-12-10T02:40:39+00:00' } }
+    Add-Case 'heads: merged in the file, empty cache: merge icon, purple, no spawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @($Closed) -NoSpawn -NoRef -Setup { & $writeHeads $mergedHead }
+    Add-Case 'heads: closed in the file, empty cache: no-entry icon, grey, no spawn' $featurePayload @((& $link "$Closed$E[90m#12$E[0m")) @($Merged, '38;5;135') -NoSpawn -NoRef -Setup { & $writeHeads $closedHead }
+    Add-Case 'heads: fresh read with no entry and no cache: no PR segment, no spawn' $featurePayload @() @('t:#', $Merged, $Closed) -NoSpawn -NoRef -Setup { & $writeHeads $none }
+    $other = @{ 'feature/x' = @{ number = 77; url = 'https://github.com/example/repo/pull/77'; state = 'open'; checks = 'passing' } }
     $mergedCache = { & $writePrCache 'feature/x' @{ number = 12; url = $prUrl; state = 'pass'; prState = 'merged' } }
     Add-Case 'heads fallback: file missing, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { $mergedCache.Invoke() | Out-Null }
     Add-Case 'heads fallback: readAt 10 minutes old, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads $other -AgeSeconds 600; $mergedCache.Invoke() | Out-Null }
-    Add-Case 'heads fallback: version 2, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads $other -Version 2; $mergedCache.Invoke() | Out-Null }
+    Add-Case 'heads fallback: version 3, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads $other -Version 3; $mergedCache.Invoke() | Out-Null }
     Add-Case 'heads fallback: not JSON, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads -Raw 'not json {'; $mergedCache.Invoke() | Out-Null }
     Add-Case 'heads fallback: repo absent from the file, the cache is drawn' $featurePayload @((& $link "$Merged$E[38;5;135m#12$E[0m")) @('t:#77') -NoRef -Setup { & $writeHeads $other -Repo 'other/repo'; $mergedCache.Invoke() | Out-Null }
     Add-Case 'heads: fresh file with open #77 beats a cache saying #12 merged' $featurePayload @((& $link "$E[32m#77$E[0m").Replace($prUrl, 'https://github.com/example/repo/pull/77')) @('t:#12', $Merged) -NoSpawn -NoRef -Setup {
