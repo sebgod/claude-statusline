@@ -21,7 +21,7 @@ internal static class UsageMeters
     /// <summary>A usage bar, painted by Console.Lib's <c>CellMeter</c> (the <c>Shade</c> track) into a one-line viewport: the used
     /// share as a fill, a ░ track, a ┃ where an even pace would be by now (<paramref name="pace"/>, 0 to 1; none when null) and the
     /// used % as its label, all in the severity colour <paramref name="col"/>. The library places the label, judges its contrast on
-    /// the tab's real palette (<paramref name="palette"/>: the pipeline passes <see cref="UsagePalette"/>'s, a test <c>TerminalPalette.Nominal</c>) and shades the fill's edge. The ┃ is white on the fill and keeps the bar's
+    /// the palette (<paramref name="palette"/>: the pipeline passes <see cref="UsagePalette"/>'s, the tab's real one where that is known, else Campbell assumed; a test <c>TerminalPalette.Nominal</c>) and shades the fill's edge. The ┃ is white on the fill and keeps the bar's
     /// colour on the track, unless that colour would not read there (<see cref="MarkerWhiteOnTrack"/>): CellMeter has one marker style
     /// for both, so it is given white only when the marker's cell lies on the fill (by the library's own rule) or that holds. Severity codes 32, 33 and 31 are written as those theme slots (Sgr16). The alarm tier, hot-pink,
     /// has no slot of the 16, so its bar is painted in true colour, #FF0087, and is not bold.</summary>
@@ -73,7 +73,7 @@ internal static class UsageMeters
     }
 }
 
-/// <summary>The palette of the terminal this runs in, read once, and only when a bar is drawn.</summary>
+/// <summary>The palette the bars are judged on, read once, and only when a bar is drawn: the real palette of the Windows Terminal tab where that is known, else the 16 colours of Campbell, assumed (no foreground or background).</summary>
 internal static class UsagePalette
 {
     public static readonly Lazy<TerminalPalette> Value = new(TerminalPalette.FromEnvironment);

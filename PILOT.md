@@ -44,7 +44,7 @@ echo '{"workspace":{"current_dir":"<scratch>/x"},"model":{"display_name":"Opus 5
   | CLAUDE_CONFIG_DIR=<scratch>/cfg TMP=<scratch>/tmp TEMP=<scratch>/tmp ./bin/Release/net10.0/win-x64/statusline.exe | cat -v
 ```
 
-- There is no test project. The checks are the build, a render of a payload carrying the fields the change reads
+- `tests/Statusline.Tests` holds unit tests of the pure helpers (xunit; `dotnet test -c Release` with a `--filter`) and `tests/OutputTests.ps1` runs payloads through a built exe in an isolated environment (it builds Release itself without `-Exe`; `-ReferenceRef <ref>` compares the lines byte for byte). Both run in CI and go through `pilot run` in a plane. The other checks are the build, a render of a payload carrying the fields the change reads
   (`rate_limits`, `cost`, `effort` and so on), and CI: a NativeAOT publish and a smoke-test render on each architecture's
   own runner (`.github/workflows/build.yml`). The leg's report quotes the line before and after. Logic a render cannot show
   (a parser, a cache rule) is exercised with crafted inputs, and the report lists them, as PR #6 did for git config files.
