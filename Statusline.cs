@@ -59,8 +59,9 @@ using static PrCache;
 //               close (green comfortable, yellow only just makes it, red runs dry before reset).
 //               The used % is always written: on the fill where it has room, else on the track. Its colour is
 //               CellMeter's, judged for 4.5:1 on the colours shown (the tab's palette under Windows Terminal, the
-//               nominal 16 otherwise): the theme's black on green, white on red and, on the nominal palette, on
-//               yellow; on the track white wherever the bar's own colour would not read (red on Campbell). The ⏳
+//               16 colours of Campbell, assumed, otherwise): black on green and on yellow, white on red; on the
+//               track nothing is judged where the background is not known, so there the % and the pace mark of a red
+//               bar keep the bar's red. The ⏳
 //               alarm bar is true-colour hot-pink and, like every CellMeter cell, not bold.
 //   A line too wide for the terminal steps down before anything is cut: the effort meter to its one
 //   cell, then 📅, ⏳ and 💬 each to its % alone in the bar's colour (📅38%), measuring after each step.

@@ -21,7 +21,7 @@ pass a copy, never the live ~/.claude/statusline exe.
 Isolation: every run gets its own folder under the runner temp, removed at the end. The child's TEMP and TMP (the PR
 cache, the render's working folder) and CLAUDE_CONFIG_DIR (rate-limits.json is written there, settings.json read there)
 point into it, so the real ~/.claude is never touched. COLUMNS is set on every case. The terminal variables are removed
-(the bars then use the nominal palette), and so are the two auto-compact overrides unless a case sets them.
+(the bars are then judged on the 16 colours of Campbell, assumed, with no background known), and so are the two auto-compact overrides unless a case sets them.
 
 This file is ASCII on purpose: every emoji and block character is built from its code point below.
 #>
@@ -208,6 +208,10 @@ try {
     # context window
     Add-Case 'context: from tokens and window size' (Payload @{ context_window = @{ total_input_tokens = 100000; context_window_size = 1000000 } }) @("tre:$Ctx\S*10%") @()
     Add-Case 'context: from used_percentage alone' (Payload @{ context_window = @{ used_percentage = 42 } }) @("tre:$Ctx\S*42%") @()
+    # a % on the fill, no pace mark: black on yellow and green, white on red (Campbell assumed, no terminal variables)
+    Add-Case 'context: 60% yellow fill has the % in black' (Payload @{ context_window = @{ used_percentage = 60 } }) @('30;43') @('97;43')
+    Add-Case 'context: 40% green fill has the % in black' (Payload @{ context_window = @{ used_percentage = 40 } }) @('30;42')
+    Add-Case 'context: 85% red fill has the % in white' (Payload @{ context_window = @{ used_percentage = 85 } }) @('97;41')
     Add-Case 'context: absent' (Payload) @() @($Ctx)
     Add-Case 'context: zero tokens and no percentage is absent' (Payload @{ context_window = @{ total_input_tokens = 0; context_window_size = 1000000 } }) @() @($Ctx)
 
