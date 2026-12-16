@@ -8,7 +8,7 @@ What it shows, left to right:
 
 - the folder, as a clickable `file://` link
 - the git branch, linked to GitHub, and the branch's PR coloured by its checks, or 🔀 and purple once it is merged
-  (🚫 and grey if it was closed without merging); not looked up on the default branch. It comes from pilot's
+  (🚫 and grey if it was closed without merging), or 📝 and grey while it is a draft; not looked up on the default branch. It comes from pilot's
   `pr-heads.json` when the node read the repo in the last 3 minutes (`STATUSLINE_PR_HEADS` names another file, for
   checks). A fresh read also says merged and closed (the file keeps 7 days of them),
   and no entry means no PR. `gh pr view` runs in the background only as the fallback (no node, a stale read, a repo

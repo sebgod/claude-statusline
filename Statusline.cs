@@ -23,7 +23,7 @@ using static PrCache;
 //                  render path so the status line never blocks on the network).
 //                  The render asks pilot's pr-heads.json first (STATUSLINE_PR_HEADS
 //                  replaces its path): a read of the repo under 3 minutes old answers
-//                  with no gh: it says open (with checks), merged or closed, and no
+//                  with no gh: it says open (with checks, and whether a draft), merged or closed, and no
 //                  entry means no PR. gh is only the fallback (no node, a stale read, a
 //                  repo missing from the file, a version other than 2, a non-GitHub origin).
 //   --self-update  background mode, release builds only: take a newer release's exe
@@ -39,6 +39,7 @@ using static PrCache;
 //   🌅  peak starts within the hour     🌇  peak ends within the hour
 //   🔄  window resets at
 //   🔀  the branch's PR is merged (its #number purple)   🚫  closed without merging (its #number grey)
+//   📝  the branch's PR is a draft (its #number grey, whatever its checks say: a draft is not to be merged yet)
 //
 // Meters are BLOCK CHARACTERS, not emoji, and that is deliberate: emoji are drawn from
 // the emoji font's own palette and ignore ANSI SGR, so a 🔋 can never be tinted yellow.
@@ -71,7 +72,7 @@ using static PrCache;
 // more than 15 minutes away — i.e. the reset will not arrive in time to rescue it.
 //
 // The path / branch / PR / model-name segments stay plain text: they are self-describing. The PR's one exception is
-// the 🔀 or 🚫 of a PR that is no longer open, since a #number alone cannot say it is done.
+// the 🔀 or 🚫 of a PR that is no longer open, and the 📝 of a draft, since a #number alone cannot say it is done or not yet ready.
 
 
 const int RenderBudgetMs = 10_000;   // the longest a render may live, whatever it waits on (stdin, git, a cold gh fetch)
@@ -229,7 +230,7 @@ using (doc)
     //     else cached and refreshed in the background by gh) ---
     // #<number> as an OSC 8 link to the PR. Open, it is coloured by the CI rollup
     // (green=pass, yellow=pending, red=fail, grey=no checks); merged, 🔀 and GitHub's purple;
-    // closed without merging, 🚫 and grey.
+    // closed without merging, 🚫 and grey; a draft, 📝 and grey (its checks do not colour it).
     // Not on the remote's default branch (origin/HEAD, see DefaultBranch): it has no PR of its own, and looking for one
     // started a gh every 90 s that found nothing.
     if (originUrl is not null && branch is not null && !(commonGitDir is not null && DefaultBranch(commonGitDir) == branch))
@@ -263,6 +264,7 @@ using (doc)
             {
                 "merged" => "🔀" + Color(MergedPurple, $"#{num}"),
                 "closed" => "🚫" + Color("90", $"#{num}"),
+                "draft" => "📝" + Color("90", $"#{num}"),
                 _ => Color(c.state switch { "pass" => "32", "pending" => "33", "fail" => "31", _ => "90" }, $"#{num}"),
             };
             if (c.url is not null) { txt = Osc8(c.url, txt); }
