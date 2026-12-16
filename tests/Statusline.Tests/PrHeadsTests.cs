@@ -219,6 +219,30 @@ public class PrHeadsTests
         Assert.Null(Decide(a, Entry(prState: prState, state: "none")).Write);   // already what the file says
     }
 
+    [Theory]
+    [InlineData(",\"draft\":true", true)]
+    [InlineData(",\"draft\":false", false)]
+    [InlineData("", false)]                       // a file from a node that does not write draft yet
+    [InlineData(",\"draft\":\"true\"", false)]    // only a JSON true is a draft
+    public void Lookup_ReadsDraftOfAnOpenPrAndAbsentIsReady(string extra, bool draft)
+    {
+        var head = Head("flight/x", "passing").Replace("\"state\":\"open\"", "\"state\":\"open\"" + extra);
+        var a = Look(File1(head));
+        Assert.Equal(PrHeadKind.Open, a.Kind);
+        Assert.Equal(draft, a.Draft);
+    }
+
+    [Fact]
+    public void Decide_ADraftIsItsOwnPrStateAndKeepsItsChecks()
+    {
+        var a = Open("fail") with { Draft = true };
+        var d = Decide(a, Entry(state: "fail"));
+        Assert.Equal(("flight/x", (long?)7, "u", "fail", "draft", NowTs), d.Draw);
+        Assert.Equal(d.Draw, d.Write);                                        // the cache said open: a draft is a change
+        Assert.NotNull(Decide(Open("fail"), Entry(prState: "draft", state: "fail")).Write);   // marked ready for review
+        Assert.Null(Decide(a, Entry(prState: "draft", state: "fail")).Write);    // already what the file says
+    }
+
     [Fact]
     public void Decide_NoPrInAFreshReadDrawsNothingAndNeverRefreshes()
     {

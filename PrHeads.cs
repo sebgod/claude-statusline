@@ -8,8 +8,8 @@ using static GitRepo;
 internal enum PrHeadKind { Unknown, NoPr, Open, Merged, Closed }
 
 /// <summary>The node's answer. <c>Number</c> and <c>Url</c> are set for Open, Merged and Closed; <c>Checks</c> (in the cache's words:
-/// pass, pending, fail, none) only means something for Open.</summary>
-internal readonly record struct PrHeadAnswer(PrHeadKind Kind, long Number = 0, string? Url = null, string Checks = "none", DateTimeOffset ReadAt = default)
+/// pass, pending, fail, none) and <c>Draft</c> only mean something for Open.</summary>
+internal readonly record struct PrHeadAnswer(PrHeadKind Kind, long Number = 0, string? Url = null, string Checks = "none", DateTimeOffset ReadAt = default, bool Draft = false)
 {
     internal static readonly PrHeadAnswer Unknown = new(PrHeadKind.Unknown);
 }
@@ -98,7 +98,9 @@ internal static class PrHeads
                     case "open":
                         string checks = head.TryGetProperty("checks", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
                         string state = checks switch { "passing" => "pass", "pending" => "pending", "failing" => "fail", _ => "none" };
-                        return new PrHeadAnswer(PrHeadKind.Open, number, url, state, readAt);
+                        // draft was added to version 2 without a bump: a file that lacks it (an older node) reads as a ready PR.
+                        bool draft = head.TryGetProperty("draft", out var dv) && dv.ValueKind == JsonValueKind.True;
+                        return new PrHeadAnswer(PrHeadKind.Open, number, url, state, readAt, draft);
                     default: return PrHeadAnswer.Unknown;
                 }
             }
@@ -119,7 +121,8 @@ internal static class PrHeads
         {
             case PrHeadKind.Open or PrHeadKind.Merged or PrHeadKind.Closed:
             {
-                string prState = answer.Kind switch { PrHeadKind.Merged => "merged", PrHeadKind.Closed => "closed", _ => "open" };
+                // A draft is open, so it is its own word here and in the cache: the segment draws it apart from a ready PR.
+                string prState = answer.Kind switch { PrHeadKind.Merged => "merged", PrHeadKind.Closed => "closed", _ => answer.Draft ? "draft" : "open" };
                 string checks = answer.Kind == PrHeadKind.Open ? answer.Checks : "none";
                 var entry = (branch, (long?)answer.Number, answer.Url, checks, prState, nowTs);
                 bool same = cached is { } c && c.branch == branch && c.number == answer.Number && c.url == answer.Url

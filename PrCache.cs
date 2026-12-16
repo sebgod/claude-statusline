@@ -153,7 +153,7 @@ internal static class PrCache
                 psi.Environment["GH_REPO"] = web["https://github.com/".Length..];
                 psi.WorkingDirectory = Path.GetTempPath();
             }
-            foreach (var a in new[] { "pr", "view", branch, "--json", "number,url,state,statusCheckRollup" })
+            foreach (var a in new[] { "pr", "view", branch, "--json", "number,url,state,isDraft,statusCheckRollup" })
             {
                 psi.ArgumentList.Add(a);
             }
@@ -193,6 +193,11 @@ internal static class PrCache
                     if (r.TryGetProperty("state", out var ps) && ps.ValueKind == JsonValueKind.String)
                     {
                         prState = ps.GetString()?.ToLowerInvariant() ?? "open";
+                    }
+                    // An open draft is its own word, as the node's file gives it (PrHeads.Decide); merged and closed are never drafts.
+                    if (prState == "open" && r.TryGetProperty("isDraft", out var dr) && dr.ValueKind == JsonValueKind.True)
+                    {
+                        prState = "draft";
                     }
                 }
             }
