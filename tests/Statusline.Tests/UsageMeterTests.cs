@@ -56,36 +56,93 @@ public class UsageMeterTests
         Assert.DoesNotContain("38;2;255;0;135", UsageMeters.UsageMeter(90, 0.5, "31", 10, TerminalPalette.Nominal));
     }
 
-    // The colours Windows Terminal's Campbell shows (the palette cannot be built in a test: TerminalPalette has no public
-    // constructor), and the alarm's hot-pink, which is written in true colour and so shown as itself.
-    private static readonly RGBAColor32 CampbellBlack = new(0x0C, 0x0C, 0x0C, 0xFF);
-
-    [Theory]
-    [InlineData(0xC5, 0x0F, 0x1F, true)]    // Campbell red: 3.2:1, under the label's 4.5:1, so the % and the ┃ go white
-    [InlineData(0xC1, 0x9C, 0x00, false)]   // Campbell yellow: 7.5:1
-    [InlineData(0x13, 0xA1, 0x0E, false)]   // Campbell green: 5.7:1
-    [InlineData(0xFF, 0x00, 0x87, false)]   // hot-pink alarm: 5.2:1
-    public void MarkerWhiteOnTrack_OnCampbellBlack(byte r, byte g, byte b, bool expected)
-        => Assert.Equal(expected, UsageMeters.MarkerWhiteOnTrack(new RGBAColor32(r, g, b, 0xFF), CampbellBlack));
-
-    [Fact]
-    public void MarkerWhiteOnTrack_NotJudgedWithoutABackground()
-        => Assert.False(UsageMeters.MarkerWhiteOnTrack(new RGBAColor32(0xC5, 0x0F, 0x1F, 0xFF), null));
-
     [Fact]
     public void UsageMeter_RedBarOnNominal_MarkerOnTheTrackKeepsTheBarsColour()
     {
-        // 89 % fills nine cells; the pace's ┃ is on the tenth, the track. The nominal palette knows no background, so nothing changes.
+        // 89 % fills nine cells; the pace's ┃ is on the tenth, the track. The nominal palette knows no background: a ░ track.
         Assert.Equal("31", MarkerForeground(UsageMeters.UsageMeter(89, 0.95, "31", 10, TerminalPalette.Nominal)));
     }
 
+    [Fact]
+    public void UsageMeter_WithoutABackground_KeepsTheShadeTrack()
+    {
+        string bar = UsageMeters.UsageMeter(23, 0.7, "32", 10, TerminalPalette.Nominal);
+        Assert.Contains("░", bar);
+        Assert.DoesNotContain("48;2;", bar);
+    }
+
+    // Palettes that know their background, as Windows Terminal's settings give one. TerminalPalette has no public constructor,
+    // and the one way in that takes colours, FromReplies (OSC 4/10/11 answers), is not public in Console.Lib 6.1, so it is reached
+    // by reflection: the tests run on the JIT, the status line never does this.
+    private static readonly TerminalPalette Campbell = FromReplies(
+        ["0C0C0C", "C50F1F", "13A10E", "C19C00", "0037DA", "881798", "3A96DD", "CCCCCC",
+         "767676", "E74856", "16C60C", "F9F1A5", "3B78FF", "B4009E", "61D6D6", "F2F2F2"], "CCCCCC", "0C0C0C");
+
+    private static readonly TerminalPalette OneHalfLight = FromReplies(
+        ["383A42", "E45649", "50A14F", "C18301", "0184BC", "A626A4", "0997B3", "FAFAFA",
+         "4F525D", "DF6C75", "98C379", "E4C07A", "61AFEF", "C577DD", "56B5C1", "FFFFFF"], "383A42", "FAFAFA");
+
+    private static readonly RGBAColor32 CampbellBlack = new(0x0C, 0x0C, 0x0C, 0xFF);
+    private static readonly RGBAColor32 CampbellGreen = new(0x13, 0xA1, 0x0E, 0xFF);
+
+    private static TerminalPalette FromReplies(string[] slots, string foreground, string background)
+    {
+        static string Spec(string hex) => $"rgb:{hex[..2]}/{hex[2..4]}/{hex[4..]}";
+        var reply = new System.Text.StringBuilder();
+        for (int i = 0; i < slots.Length; i++)
+            reply.Append($"{ESC}]4;{i};{Spec(slots[i])}{ESC}\\");
+        reply.Append($"{ESC}]10;{Spec(foreground)}{ESC}\\{ESC}]11;{Spec(background)}{ESC}\\");
+        var fromReplies = typeof(TerminalPalette).GetMethod("FromReplies",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)!;
+        var palette = (TerminalPalette)fromReplies.Invoke(null, [reply.ToString(), null])!;
+        Assert.NotNull(palette.Background);
+        return palette;
+    }
+
+    [Fact]
+    public void TrackTint_IsAThirdOfTheWayFromTheBackground()
+    {
+        var tint = UsageMeters.TrackTint(new RGBAColor32(0, 0, 0, 0xFF), new RGBAColor32(0xFF, 0x96, 0x00, 0xFF));
+        Assert.InRange(tint.Red, 84, 86);
+        Assert.InRange(tint.Green, 49, 51);
+        Assert.Equal(0, tint.Blue);
+    }
+
+    [Fact]
+    public void UsageMeter_WithABackground_TrackIsTheTintNotAShade()
+    {
+        string bar = UsageMeters.UsageMeter(7, 0.3, "32", 10, Campbell);
+        var tint = UsageMeters.TrackTint(CampbellBlack, CampbellGreen);
+        Assert.Contains($"48;2;{tint.Red};{tint.Green};{tint.Blue}", bar);
+        Assert.DoesNotContain("░", bar);
+        Assert.Contains("48;2;19;161;14", bar);   // the fill, in Campbell's own green in true colour: here the "7"'s cell
+        Assert.Equal(10, LineWidth.VisibleWidth(bar));
+        Assert.Contains("7%", Strip(bar));
+    }
+
+    [Fact]
+    public void UsageMeter_WithADarkBackground_MarkerOnTheTrackIsWhite()
+        // 7 % fills under one cell; the pace's ┃ is on the fourth, the track.
+        => Assert.StartsWith("38;2;255;255;255", MarkerEscape(UsageMeters.UsageMeter(7, 0.3, "32", 10, Campbell)));
+
+    [Fact]
+    public void UsageMeter_WithALightBackground_MarkerOnTheTrackIsBlack()
+        => Assert.StartsWith("38;2;0;0;0", MarkerEscape(UsageMeters.UsageMeter(7, 0.3, "32", 10, OneHalfLight)));
+
+    [Fact]
+    public void UsageMeter_WithABackground_AlarmIsHotPink()
+        => Assert.Contains("38;2;255;0;135", UsageMeters.UsageMeter(90, 0.5, HotPink, 10, Campbell));
+
     /// <summary>The foreground the ┃ is drawn in: the first SGR parameter of the last escape before it.</summary>
-    private static string MarkerForeground(string bar)
+    private static string MarkerForeground(string bar) => MarkerEscape(bar).Split(';')[0];
+
+    /// <summary>The parameters of the last SGR escape before the ┃.</summary>
+    private static string MarkerEscape(string bar)
     {
         int at = bar.IndexOf('┃');
         Assert.True(at >= 0, "no marker");
         var escapes = System.Text.RegularExpressions.Regex.Matches(bar[..at], "\x1b\\[([0-9;]*)m");
-        return escapes.Count == 0 ? "" : escapes[^1].Groups[1].Value.Split(';')[0];
+        return escapes.Count == 0 ? "" : escapes[^1].Groups[1].Value;
     }
 
     [Fact]

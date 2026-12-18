@@ -21,7 +21,7 @@ internal static class Effort
 
     /// <summary>The effort level drawn as a five-cell meter on <see cref="EffortScale"/>: the bars up to the level,
     /// then a ░ track cell for each level not reached, all in <paramref name="lit"/>, so low is ▁░░░░, xhigh ▁▃▅▇░
-    /// and max ▁▃▅▇█. The track is the usage bars' own: fill and track in one colour, told apart by the glyph, and
+    /// and max ▁▃▅▇█. The track is the usage bars' ░ (theirs where the palette is not known): fill and track in one colour, told apart by the glyph, and
     /// a ░ lights a fraction of its cell, so it reads dimmer than a bar on any theme. A fixed grey for the levels
     /// not reached was tried first and measured as bright as the lit magenta on Campbell (1.13:1) and on One Half
     /// Light (1.16:1), and no one grey is darker than the bars on a dark theme and lighter on a light one
