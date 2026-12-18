@@ -41,8 +41,11 @@
          SharpAstro.Console is Console.Lib under the org prefix (SharpAstro/.github#20): 6.0 is Console.Lib 5.54 under the new id, the assembly and the
          Console.Lib namespaces unchanged.
          6.1 is the floor now (Console.Lib#141): where the palette is not known (no WT_SESSION and WT_PROFILE_ID, as in a session the Claude daemon
-         hosts), TerminalPalette.FromEnvironment() assumes the 16 colours of Campbell, so the % is judged on Campbell, not on the CGA colours. -->
-    <PackageReference Include="SharpAstro.Console" Version="6.1.3691" />
+         hosts), TerminalPalette.FromEnvironment() assumes the 16 colours of Campbell, so the % is judged on Campbell, not on the CGA colours.
+         7.0 moved the raster types (RGBAColor32, RgbaImage, ContentTransform) to SharpAstro.Raster (DIR.Lib 14), hence the Using below, and 7.1 is the floor
+         now (Console.Lib#154): on the Background track the edge cell under a label or marker is the track mixed toward the fill by the eighths covered. -->
+    <PackageReference Include="SharpAstro.Console" Version="7.1.3901" />
+    <Using Include="SharpAstro.Raster" />
     <!-- ContainedProcess: gh (the PR refresh) and the self-update's trial run are started in a kill-on-close job of their own, so they end with this process however it ends. Pinned exactly.
          SharpAstro.Node is Node.Lib under the org prefix (SharpAstro/.github#20): 2.0 is Node.Lib 1.6 under the new id, the assembly and
          the Node.Lib namespaces unchanged. -->

@@ -72,7 +72,7 @@ public class UsageMeterTests
     }
 
     // Palettes that know their background, as Windows Terminal's settings give one. TerminalPalette has no public constructor,
-    // and the one way in that takes colours, FromReplies (OSC 4/10/11 answers), is not public in Console.Lib 6.1, so it is reached
+    // and the one way in that takes colours, FromReplies (OSC 4/10/11 answers), is still internal in Console.Lib 7.1, so it is reached
     // by reflection: the tests run on the JIT, the status line never does this.
     private static readonly TerminalPalette Campbell = FromReplies(
         ["0C0C0C", "C50F1F", "13A10E", "C19C00", "0037DA", "881798", "3A96DD", "CCCCCC",
@@ -115,9 +115,95 @@ public class UsageMeterTests
         var tint = UsageMeters.TrackTint(CampbellBlack, CampbellGreen);
         Assert.Contains($"48;2;{tint.Red};{tint.Green};{tint.Blue}", bar);
         Assert.DoesNotContain("░", bar);
-        Assert.Contains("48;2;19;161;14", bar);   // the fill, in Campbell's own green in true colour: here the "7"'s cell
         Assert.Equal(10, LineWidth.VisibleWidth(bar));
         Assert.Contains("7%", Strip(bar));
+        // 7 % is six eighths of a cell: the "7" sits on the edge cell, shaded six eighths of the way from the track to the fill (Console.Lib 7.1).
+        Assert.Equal(Bg(RGBAColor32.Mix(tint, CampbellGreen, 6 / 8f)), Cells(bar)[0].Bg);
+    }
+
+    /// <summary>One visible cell of a bar: its character and the true-colour foreground and background in force when it is drawn.</summary>
+    private readonly record struct Cell(char Ch, string Fg, string Bg);
+
+    private static string Bg(RGBAColor32 c) => $"{c.Red};{c.Green};{c.Blue}";
+
+    private static RGBAColor32 Rgb(string triple)
+    {
+        var p = triple.Split(';').Select(byte.Parse).ToArray();
+        return new RGBAColor32(p[0], p[1], p[2], 0xFF);
+    }
+
+    private static List<Cell> Cells(string bar)
+    {
+        var cells = new List<Cell>();
+        string fg = "", bg = "";
+        var rx = new System.Text.RegularExpressions.Regex("\x1b\\[([0-9;]*)m");
+        int pos = 0;
+        void Text(string s) { foreach (char ch in s) cells.Add(new Cell(ch, fg, bg)); }
+        foreach (System.Text.RegularExpressions.Match m in rx.Matches(bar))
+        {
+            Text(bar[pos..m.Index]);
+            pos = m.Index + m.Length;
+            var p = m.Groups[1].Value.Split(';');
+            if (m.Groups[1].Value is "" or "0") { fg = ""; bg = ""; continue; }
+            for (int i = 0; i < p.Length; i++)
+            {
+                if (p[i] is "38" or "48" && i + 4 < p.Length && p[i + 1] == "2")
+                {
+                    string rgb = $"{p[i + 2]};{p[i + 3]};{p[i + 4]}";
+                    if (p[i] == "38") fg = rgb; else bg = rgb;
+                    i += 4;
+                }
+            }
+        }
+        Text(bar[pos..]);
+        return cells;
+    }
+
+    public static TheoryData<string, double, int> EdgeCells => new()
+    {
+        { "Campbell", 12, 1 },
+        { "Campbell", 22, 2 },
+        { "OneHalfLight", 12, 1 },
+        { "OneHalfLight", 22, 2 },
+    };
+
+    [Theory]
+    [MemberData(nameof(EdgeCells))]
+    public void UsageMeter_EdgeCellUnderThePercent_IsTheTrackMixedTowardTheFillByTheEighthsCovered(string scheme, double percent, int edge)
+    {
+        // 12 %: eighths 10, whole 1, rest 2, the "2" on the edge. 22 %: eighths 18, whole 2, rest 2, the "%" on the edge.
+        bool dark = scheme == "Campbell";
+        var palette = dark ? Campbell : OneHalfLight;
+        var background = dark ? CampbellBlack : new RGBAColor32(0xFA, 0xFA, 0xFA, 0xFF);
+        var green = dark ? CampbellGreen : new RGBAColor32(0x50, 0xA1, 0x4F, 0xFF);
+        var track = UsageMeters.TrackTint(background, green);
+        var cells = Cells(UsageMeters.UsageMeter(percent, null, "32", 10, palette));
+        Assert.Equal(10, cells.Count);
+
+        var mixed = RGBAColor32.Mix(track, green, 2 / 8f);
+        Assert.Equal(Bg(mixed), cells[edge].Bg);
+        Assert.True(RGBAColor32.ContrastRatio(Rgb(cells[edge].Fg), mixed) >= 4.5, $"ink {cells[edge].Fg} on {Bg(mixed)}");
+        // Off the edge: the plain fill under the whole cells, the plain track after.
+        for (int i = 0; i < edge; i++) Assert.Equal(Bg(green), cells[i].Bg);
+        for (int i = edge + 1; i < 10; i++)
+            if (cells[i].Ch == ' ') Assert.Equal(Bg(track), cells[i].Bg);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UsageMeter_MarkerOnTheEdgeCell_HasTheMixUnderItAndInkAt3To1(bool dark)
+    {
+        // 45 % with pace 0.47: eighths 36, whole 4, rest 4, and the pace's cell is the fifth (index 4), the edge.
+        var palette = dark ? Campbell : OneHalfLight;
+        var background = dark ? CampbellBlack : new RGBAColor32(0xFA, 0xFA, 0xFA, 0xFF);
+        var green = dark ? CampbellGreen : new RGBAColor32(0x50, 0xA1, 0x4F, 0xFF);
+        var track = UsageMeters.TrackTint(background, green);
+        var cells = Cells(UsageMeters.UsageMeter(45, 0.47, "32", 10, palette));
+        Assert.Equal('┃', cells[4].Ch);
+        var mixed = RGBAColor32.Mix(track, green, 4 / 8f);
+        Assert.Equal(Bg(mixed), cells[4].Bg);
+        Assert.True(RGBAColor32.ContrastRatio(Rgb(cells[4].Fg), mixed) >= 3.0, $"ink {cells[4].Fg} on {Bg(mixed)}");
     }
 
     [Fact]
