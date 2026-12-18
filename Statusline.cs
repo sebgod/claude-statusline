@@ -62,7 +62,9 @@ using static PrCache;
 //               or black, whichever reads on the tint, with the tint either side of it (a ░ track left it on a bare
 //               cell, a dark gap each side); on the fill CellMeter keeps it at 3:1 or swaps it (a notch in the
 //               track's colour on Campbell yellow). The % starts on the bar's first cell, so a small one crosses the
-//               fill's edge: black on a Campbell green fill, white on its track.
+//               fill's edge: black on a Campbell green fill, white on its track. Where the % or the ┃ sits on the
+//               fill's edge cell, that cell's background is the track mixed toward the fill by the eighths it
+//               covers, so the edge moves through the % in eighths instead of jumping a whole cell at the half.
 //   ██▓░░┃░░░░  Where the palette is not known (another terminal), no tint can be chosen for the theme: the track is
 //               a ░ in the bar's colour on the terminal's own background, in the theme's 16 colours, the fill drawn to
 //               a quarter of a cell (a half quarter rounds up: 1.25 % is one quarter), the ┃ white on the fill and the

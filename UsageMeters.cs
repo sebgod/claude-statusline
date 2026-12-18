@@ -30,7 +30,9 @@ internal static class UsageMeters
     /// track; on a ░ track its cell was bare terminal background, a dark gap either side of it (2026-12-19). On the fill CellMeter
     /// keeps it where it has 3:1, else swaps it (a white ┃ on Campbell yellow becomes a notch in the track's colour). The % starts
     /// on the bar's first cell, CellMeter's place for a label on a background track, so a small one crosses the fill's edge, each
-    /// cell's text 4.5:1 on what lies under it.</para>
+    /// cell's text 4.5:1 on what lies under it. Where the % or the ┃ sits on the fill's edge cell, that cell's background is the
+    /// track mixed toward the fill by the eighths it covers (Console.Lib 7.1), so the edge moves through the % in eighths and does
+    /// not jump a whole cell at the half.</para>
     /// <para><b>Background unknown: a ░ track.</b> No tint can be chosen for a theme that is not known, so the track is a ░ in the
     /// bar's colour on the terminal's own background and the fill's edge a quarter shade (CellMeter's shade track), in the theme's
     /// own slots (Sgr16), which read on a dark and a light theme alike. The ┃ is white on the fill (<see cref="MarkerOnFill"/>) and

@@ -17,7 +17,7 @@ What it shows, left to right:
 - the model, and its `/effort` level as a five-bar meter, `▁▃▅▇░` at xhigh
 - 💬 the context window: a bar with its %, and a `┃` where auto-compact runs
 - 🔥 peak hours or 💤 off-peak, with the time to the next change
-- ⏳ the 5-hour and 📅 the 7-day usage windows: bars with their % (drawn by Console.Lib's `CellMeter`: under Windows Terminal on a track tinted from the tab's own colours, elsewhere on a `░` track), a `┃` where an even pace would be, and 🔄 the
+- ⏳ the 5-hour and 📅 the 7-day usage windows: bars with their % (drawn by Console.Lib's `CellMeter`: under Windows Terminal on a track tinted from the tab's own colours, elsewhere on a `░` track; under Windows Terminal the edge cell under the % or the `┃` is shaded by the eighths of it the fill covers), a `┃` where an even pace would be, and 🔄 the
   reset time once it matters
 - `$` spend (pay-as-you-go sessions only), lines added and removed, and the time of the last turn
 
