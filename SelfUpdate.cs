@@ -16,7 +16,9 @@ using Node.Lib.Processes;
 /// draw a line from a sample payload, as the release workflow's smoke test does.</item>
 /// <item>Then the swap. Windows will not overwrite or delete an exe while it runs, and every render runs this one, but it will
 /// rename one: this exe becomes <c>statusline.exe.old</c> and the new one takes its name. The next repaint runs the new
-/// one, through the same path in settings.json. The <c>.old</c> is deleted at the next check, once no render runs it.</item>
+/// one, through the same path in settings.json. The <c>.old</c> is deleted at the next check, once no render runs it. One that
+/// a hung render still runs at the next swap is renamed aside (<see cref="MoveOldAside"/>) rather than holding the swap back,
+/// and is deleted at a later check, once that render is gone.</item>
 /// </list>
 /// Only a release build does any of this. The release workflow builds 1.0.&lt;run&gt;; a local build (update.sh, dotnet
 /// publish) is 1.0.0, so a build of your own is never replaced behind your back. <c>update.sh --release</c> puts a release
@@ -98,7 +100,7 @@ internal static class SelfUpdate
     private static async Task<string> UpdateAsync(string exe, string fresh)
     {
         string old = exe + ".old";
-        TryDelete(old);     // the exe the last update replaced, once no render runs it
+        DeleteOld(exe);     // the exe the last update replaced, and any moved aside, once no render runs them
         TryDelete(fresh);   // what a check the watchdog ended left behind
         string? rid = RuntimeInformation.ProcessArchitecture switch { Architecture.X64 => "win-x64", Architecture.Arm64 => "win-arm64", _ => null };
         if (rid is null) { return $"no release exe for {RuntimeInformation.ProcessArchitecture}"; }
@@ -131,7 +133,7 @@ internal static class SelfUpdate
         if (!Sha256Of(fresh).Equals(want, StringComparison.OrdinalIgnoreCase)) { return $"{tag}: {asset} does not match its SHA256SUMS; kept {Current}"; }
         if (await DrawsALine(fresh) is { } why) { return $"{tag}: {why}; kept {Current}"; }
 
-        if (File.Exists(old)) { return $"{tag}: {Path.GetFileName(old)} still runs from the last update; next check"; }
+        string? aside = MoveOldAside(old);
         File.Move(exe, old);
         try { File.Move(fresh, exe); }
         catch
@@ -139,7 +141,36 @@ internal static class SelfUpdate
             File.Move(old, exe);
             throw;
         }
-        return $"updated {Current} to {offered}";
+        return $"updated {Current} to {offered}" + (aside is null ? "" : $" ({Path.GetFileName(old)} still ran, so it is {Path.GetFileName(aside)} now)");
+    }
+
+    /// <summary>Makes way for this exe to become <paramref name="old"/>: when the last update's exe is still there (a render that
+    /// hung on it still runs it, so <see cref="DeleteOld"/> could not delete it), it is renamed to <c>statusline.exe.old.&lt;UTC
+    /// time&gt;</c>, which Windows allows for a running exe, and that name is returned; else null. Until 2026-12-21 the swap waited
+    /// for it instead, and two hung renders held every update back for two and a half days.</summary>
+    internal static string? MoveOldAside(string old)
+    {
+        if (!File.Exists(old)) { return null; }
+        string aside = $"{old}.{DateTime.UtcNow:yyyyMMddHHmmss}";
+        File.Move(old, aside);
+        return aside;
+    }
+
+    /// <summary>Deletes the last update's exe (<c>statusline.exe.old</c>) and those <see cref="MoveOldAside"/> renamed, each once
+    /// no render runs it; one still running stays for the next check.</summary>
+    internal static void DeleteOld(string exe)
+    {
+        if (Path.GetDirectoryName(exe) is not { } dir) { return; }
+        string name = Path.GetFileName(exe) + ".old";
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(dir, name + "*"))
+            {
+                string rest = Path.GetFileName(file)[name.Length..];
+                if (rest.Length == 0 || rest[0] == '.') { TryDelete(file); }   // the .old and its .old.<time>, nothing else
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>Has the downloaded exe draw a line from a sample payload, as the release workflow's smoke test does: null when it
