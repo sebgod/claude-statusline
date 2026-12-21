@@ -27,8 +27,10 @@ internal static class UsageMeters
     /// the terminal's background (<see cref="TrackTint"/>), and the fill's edge an eighth block on it (CellMeter's background track,
     /// as winget draws its progress bar). Every cell is written in true colour, the palette's own colours, since a tint is none of
     /// the 16 slots. The ┃ is white or black, whichever reads better on the tint (<see cref="MarkerOnTint"/>), and sits inside the
-    /// track; on a ░ track its cell was bare terminal background, a dark gap either side of it (2026-12-19). On the fill CellMeter
-    /// keeps it where it has 3:1, else swaps it (a white ┃ on Campbell yellow becomes a notch in the track's colour). The % starts
+    /// track; on a ░ track its cell was bare terminal background, a dark gap either side of it (2026-12-19). On a whole cell of the
+    /// fill it keeps that colour where it has 3:1, else it is the other of white and black (<see cref="MarkerOnWholeFill"/>): a
+    /// white ┃ on Campbell yellow (2.6:1) is black (8:1). CellMeter's own fallback there is the track's colour, a notch that read
+    /// as a gap in the fill, not as the marker (2026-12-21). The % starts
     /// on the bar's first cell, CellMeter's place for a label on a background track, so a small one crosses the fill's edge, each
     /// cell's text 4.5:1 on what lies under it. Where the % or the ┃ sits on the fill's edge cell, that cell's background is the
     /// track mixed toward the fill by the eighths it covers (Console.Lib 7.1), so the edge moves through the % in eighths and does
@@ -53,13 +55,18 @@ internal static class UsageMeters
         {
             var shown = palette.Shown(colour, mode);
             var track = TrackTint(background, shown);
+            var marker = MarkerOnTint(track);
+            if (pace is double at && MarkerOnWholeFill(fraction, cells, MarkerCell(at, cells)) && RGBAColor32.ContrastRatio(marker, shown) < MarkerContrast)
+            {
+                marker = MarkerOnTint(shown);   // the other of white and black, which has the more on the fill
+            }
             var tinted = new LineViewport(cells, ColorMode.TrueColor, palette);
             CellMeter.Paint(tinted, area, fraction, pace, new VtStyle(shown, default), new VtStyle(default, track),
-                new VtStyle(MarkerOnTint(track), default), label, labelStyle, CellMeterTrack.Background);
+                new VtStyle(marker, default), label, labelStyle, CellMeterTrack.Background);
             return MergeSgrRuns(tinted.ToString());
         }
 
-        bool markWhite = pace is double p && MarkerOnFill(fraction, cells, (int)Math.Clamp(Math.Floor(p * cells), 0, cells - 1));
+        bool markWhite = pace is double p && MarkerOnFill(fraction, cells, MarkerCell(p, cells));
         var viewport = new LineViewport(cells, mode, palette);
         CellMeter.Paint(viewport, area, fraction, pace, new VtStyle(colour, default), new VtStyle(default, colour),
             markWhite ? new VtStyle(RGBAColor32.White, default) : default, label, labelStyle, CellMeterTrack.Shade);
@@ -78,6 +85,19 @@ internal static class UsageMeters
     /// <summary>The ┃'s colour on a tinted track: white or black, whichever has the more contrast on <paramref name="track"/>.</summary>
     internal static RGBAColor32 MarkerOnTint(RGBAColor32 track)
         => RGBAColor32.ContrastRatio(RGBAColor32.White, track) >= RGBAColor32.ContrastRatio(RGBAColor32.Black, track) ? RGBAColor32.White : RGBAColor32.Black;
+
+    /// <summary>Under this contrast on the fill the ┃ changes colour: CellMeter's own threshold for its marker (private there).</summary>
+    internal const double MarkerContrast = 3.0;
+
+    /// <summary>The cell the ┃ for <paramref name="pace"/> (0 to 1) is drawn in: CellMeter's rule, kept inside the bar at 0 and 1.</summary>
+    internal static int MarkerCell(double pace, int cells) => (int)Math.Clamp(Math.Floor(pace * cells), 0, cells - 1);
+
+    /// <summary>Whether the marker's <paramref name="cell"/> is a whole cell of the fill on a tinted track: the fill is drawn to
+    /// an eighth of a cell (a half eighth rounding up), and only the cells before its edge are whole. The edge cell is not: under
+    /// it CellMeter mixes the track toward the fill and itself picks white or black where the ┃ would not read. CellMeter's own
+    /// rule, kept here, as <see cref="MarkerOnFill"/> is, because it exposes no query for it; if the library grows one, this goes.</summary>
+    internal static bool MarkerOnWholeFill(double fraction, int cells, int cell)
+        => cell < (int)Math.Round(fraction * cells * 8, MidpointRounding.AwayFromZero) / 8;
 
     /// <summary>Whether the marker's <paramref name="cell"/> lies on the fill of a ░ track. This is CellMeter's own rule (the fill
     /// is drawn to a quarter of a cell, a half quarter rounding up, and a cell with two or more quarters filled counts as fill), kept

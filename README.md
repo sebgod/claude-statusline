@@ -49,7 +49,9 @@ A release's exe updates itself. At most once an hour a repaint starts it in the 
 which asks github.com for the latest release and, when that is newer, downloads the exe for its architecture beside
 itself, checks it against the release's `SHA256SUMS` and has it draw a sample line. Windows will not overwrite or delete
 an exe while it runs, but it will rename one, so the running exe becomes `statusline.exe.old` and the new one takes its
-name; the next repaint runs it, and the `.old` goes at the next check. Each check's outcome is a line in
+name; the next repaint runs it, and the `.old` goes at the next check. If a render that hung still runs the `.old` when
+the next release comes, it is renamed `statusline.exe.old.<UTC time>` (a running exe can be renamed, not deleted) and goes
+once that render is gone, so one hung render cannot hold updates back. Each check's outcome is a line in
 `bin/statusline.update.txt`.
 
 Only a release does this: CI builds it as `1.0.<run>`, a local build is `1.0.0`, so an exe you built yourself is never

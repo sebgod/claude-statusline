@@ -206,6 +206,47 @@ public class UsageMeterTests
         Assert.True(RGBAColor32.ContrastRatio(Rgb(cells[4].Fg), mixed) >= 3.0, $"ink {cells[4].Fg} on {Bg(mixed)}");
     }
 
+    private static readonly RGBAColor32 CampbellYellow = new(0xC1, 0x9C, 0x00, 0xFF);
+
+    [Fact]
+    public void UsageMeter_MarkerOnAWholeYellowCell_IsBlackNotANotchInTheTracksColour()
+    {
+        // 40 % with pace 0.28: eighths 32, whole 4, and the pace's cell (index 2) is a whole cell of the fill. White has 2.6:1
+        // on Campbell yellow; CellMeter's own fallback would be the track's colour, a notch that reads as a gap in the fill.
+        var cells = Cells(UsageMeters.UsageMeter(40, 0.28, "33", 10, Campbell));
+        Assert.Equal('┃', cells[2].Ch);
+        Assert.Equal(Bg(CampbellYellow), cells[2].Bg);
+        Assert.Equal(Bg(RGBAColor32.Black), cells[2].Fg);
+    }
+
+    [Fact]
+    public void UsageMeter_MarkerOnAWholeGreenCell_StaysWhite()
+        // White has 3.4:1 on Campbell green, over the 3:1 a marker needs, so it keeps the track's choice.
+        => Assert.Equal(Bg(RGBAColor32.White), Cells(UsageMeters.UsageMeter(40, 0.28, "32", 10, Campbell))[2].Fg);
+
+    [Fact]
+    public void UsageMeter_MarkerOnTheYellowEdgeCell_IsWhiteOnTheMix()
+    {
+        // 25 % with pace 0.28 (the 2026-12-21 screenshot): eighths 20, whole 2, rest 4, and the pace's cell is the edge. There
+        // CellMeter mixes the track half way toward the fill and white keeps 5:1 on it.
+        var track = UsageMeters.TrackTint(CampbellBlack, CampbellYellow);
+        var cells = Cells(UsageMeters.UsageMeter(25, 0.28, "33", 10, Campbell));
+        Assert.Equal('┃', cells[2].Ch);
+        Assert.Equal(Bg(RGBAColor32.Mix(track, CampbellYellow, 4 / 8f)), cells[2].Bg);
+        Assert.Equal(Bg(RGBAColor32.White), cells[2].Fg);
+    }
+
+    [Theory]
+    [InlineData(0.40, 10, 3, true)]    // 32 eighths: cells 0 to 3 whole
+    [InlineData(0.40, 10, 4, false)]   // cell 4 is the track
+    [InlineData(0.25, 10, 1, true)]    // 20 eighths: cells 0 and 1 whole
+    [InlineData(0.25, 10, 2, false)]   // cell 2 is the edge, half covered
+    [InlineData(0.39375, 10, 3, true)] // 31.5 eighths rounds up to 32: cell 3 whole
+    [InlineData(0.0, 10, 0, false)]
+    [InlineData(1.0, 10, 9, true)]
+    public void MarkerOnWholeFill_FollowsCellMetersEighths(double fraction, int cells, int cell, bool expected)
+        => Assert.Equal(expected, UsageMeters.MarkerOnWholeFill(fraction, cells, cell));
+
     [Fact]
     public void UsageMeter_WithADarkBackground_MarkerOnTheTrackIsWhite()
         // 7 % fills under one cell; the pace's ┃ is on the fourth, the track.

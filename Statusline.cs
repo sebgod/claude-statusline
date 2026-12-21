@@ -60,8 +60,9 @@ using static PrCache;
 //               on a light one, with the fill's edge in eighths of a cell, as winget draws its progress bar. It is
 //               all written in true colour, the palette's own colours, since a tint is none of the 16. The ┃ is white
 //               or black, whichever reads on the tint, with the tint either side of it (a ░ track left it on a bare
-//               cell, a dark gap each side); on the fill CellMeter keeps it at 3:1 or swaps it (a notch in the
-//               track's colour on Campbell yellow). The % starts on the bar's first cell, so a small one crosses the
+//               cell, a dark gap each side); on the fill it keeps that colour at 3:1, else takes the other of white
+//               and black (black on Campbell yellow, where it was a notch in the track's colour that read as a gap
+//               in the fill). The % starts on the bar's first cell, so a small one crosses the
 //               fill's edge: black on a Campbell green fill, white on its track. Where the % or the ┃ sits on the
 //               fill's edge cell, that cell's background is the track mixed toward the fill by the eighths it
 //               covers, so the edge moves through the % in eighths instead of jumping a whole cell at the half.
