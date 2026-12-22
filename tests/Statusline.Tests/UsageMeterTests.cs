@@ -182,7 +182,7 @@ public class UsageMeterTests
 
         var mixed = RGBAColor32.Mix(track, green, 2 / 8f);
         Assert.Equal(Bg(mixed), cells[edge].Bg);
-        Assert.True(RGBAColor32.ContrastRatio(Rgb(cells[edge].Fg), mixed) >= 4.5, $"ink {cells[edge].Fg} on {Bg(mixed)}");
+        Assert.True(RGBAColor32.ContrastRatio(Rgb(cells[edge].Fg), mixed) >= 3.0, $"ink {cells[edge].Fg} on {Bg(mixed)}");
         // Off the edge: the plain fill under the whole cells, the plain track after.
         for (int i = 0; i < edge; i++) Assert.Equal(Bg(green), cells[i].Bg);
         for (int i = edge + 1; i < 10; i++)
@@ -206,12 +206,14 @@ public class UsageMeterTests
         Assert.True(RGBAColor32.ContrastRatio(Rgb(cells[4].Fg), mixed) >= 3.0, $"ink {cells[4].Fg} on {Bg(mixed)}");
     }
 
+    /// <summary>Campbell's bright white, the ink of the ┃ and the % there.</summary>
+    private static readonly RGBAColor32 CampbellInk = new(0xF2, 0xF2, 0xF2, 0xFF);
     private static readonly RGBAColor32 CampbellYellow = new(0xC1, 0x9C, 0x00, 0xFF);
 
     [Fact]
     public void UsageMeter_MarkerOnAWholeYellowCell_IsBlackNotANotchInTheTracksColour()
     {
-        // 40 % with pace 0.28: eighths 32, whole 4, and the pace's cell (index 2) is a whole cell of the fill. White has 2.6:1
+        // 40 % with pace 0.28: eighths 32, whole 4, and the pace's cell (index 2) is a whole cell of the fill. White has 2.3:1
         // on Campbell yellow; CellMeter's own fallback would be the track's colour, a notch that reads as a gap in the fill.
         var cells = Cells(UsageMeters.UsageMeter(40, 0.28, "33", 10, Campbell));
         Assert.Equal('┃', cells[2].Ch);
@@ -221,20 +223,47 @@ public class UsageMeterTests
 
     [Fact]
     public void UsageMeter_MarkerOnAWholeGreenCell_StaysWhite()
-        // White has 3.4:1 on Campbell green, over the 3:1 a marker needs, so it keeps the track's choice.
-        => Assert.Equal(Bg(RGBAColor32.White), Cells(UsageMeters.UsageMeter(40, 0.28, "32", 10, Campbell))[2].Fg);
+        // Campbell's bright white has 3.06:1 on its green, over the 3:1 the ink needs, so it keeps the track's choice.
+        => Assert.Equal(Bg(CampbellInk), Cells(UsageMeters.UsageMeter(40, 0.28, "32", 10, Campbell))[2].Fg);
 
     [Fact]
     public void UsageMeter_MarkerOnTheYellowEdgeCell_IsWhiteOnTheMix()
     {
         // 25 % with pace 0.28 (the 2026-12-21 screenshot): eighths 20, whole 2, rest 4, and the pace's cell is the edge. There
-        // CellMeter mixes the track half way toward the fill and white keeps 5:1 on it.
+        // CellMeter mixes the track half way toward the fill and white keeps 4.5:1 on it.
         var track = UsageMeters.TrackTint(CampbellBlack, CampbellYellow);
         var cells = Cells(UsageMeters.UsageMeter(25, 0.28, "33", 10, Campbell));
         Assert.Equal('┃', cells[2].Ch);
         Assert.Equal(Bg(RGBAColor32.Mix(track, CampbellYellow, 4 / 8f)), cells[2].Bg);
-        Assert.Equal(Bg(RGBAColor32.White), cells[2].Fg);
+        Assert.Equal(Bg(CampbellInk), cells[2].Fg);
     }
+
+    [Theory]
+    [InlineData("32", 7)]    // the 7 on the edge cell, six eighths covered, the % on the track (the 2026-12-23 screenshot)
+    [InlineData("32", 9)]    // seven eighths
+    [InlineData("32", 10)]   // the 1 on a whole cell, the rest on the track
+    [InlineData("32", 40)]   // all of it on whole cells
+    [InlineData("31", 7)]
+    [InlineData("31", 70)]
+    [InlineData(HotPink, 9)]
+    [InlineData(HotPink, 90)]
+    public void UsageMeter_PercentOnADarkBackground_IsInOneInkAcrossTheFillsEdge(string col, double percent)
+    {
+        var label = Cells(UsageMeters.UsageMeter(percent, null, col, 10, Campbell)).Where(c => char.IsAsciiDigit(c.Ch) || c.Ch == '%').ToList();
+        Assert.Equal($"{percent}%", string.Concat(label.Select(c => c.Ch)));
+        Assert.All(label, c => Assert.Equal(Bg(CampbellInk), c.Fg));
+    }
+
+    [Fact]
+    public void UsageMeter_PercentOnAYellowFill_StaysBlack()
+        // White has 2.6:1 at most on Campbell yellow.
+        => Assert.All(Cells(UsageMeters.UsageMeter(40, null, "33", 10, Campbell)).Take(3), c => Assert.Equal(Bg(RGBAColor32.Black), c.Fg));
+
+    [Theory]
+    [InlineData("32", 40, "97;42")]
+    [InlineData("31", 85, "97;41")]
+    public void UsageMeter_WithoutABackground_PercentOnTheFillIsWhite(string col, double percent, string escape)
+        => Assert.Contains($"{ESC}[{escape}m{percent}%", UsageMeters.UsageMeter(percent, null, col, 10, TerminalPalette.Nominal));
 
     [Theory]
     [InlineData(0.40, 10, 3, true)]    // 32 eighths: cells 0 to 3 whole
@@ -250,7 +279,7 @@ public class UsageMeterTests
     [Fact]
     public void UsageMeter_WithADarkBackground_MarkerOnTheTrackIsWhite()
         // 7 % fills under one cell; the pace's ┃ is on the fourth, the track.
-        => Assert.StartsWith("38;2;255;255;255", MarkerEscape(UsageMeters.UsageMeter(7, 0.3, "32", 10, Campbell)));
+        => Assert.StartsWith("38;2;242;242;242", MarkerEscape(UsageMeters.UsageMeter(7, 0.3, "32", 10, Campbell)));
 
     [Fact]
     public void UsageMeter_WithALightBackground_MarkerOnTheTrackIsBlack()

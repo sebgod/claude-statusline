@@ -54,23 +54,24 @@ using static PrCache;
 //   ██▊  ┃      ⏳/📅 usage bar (Console.Lib's CellMeter): the used share as a fill, a track (the blanks), and a ┃
 //               where an even pace would be by now. Fill past the ┃ means the window runs dry before it resets; the
 //               fill's colour says how close (green comfortable, yellow only just makes it, red runs dry before reset).
-//               The used % is always written, in CellMeter's colour for it, judged for 4.5:1 on the cell under it.
+//               The used % is always written, in white or black, 3:1 or better on the cell under it.
 //               Where the tab's palette is known (Windows Terminal), the track is a background colour: the bar's
 //               colour a third of the way from the terminal's background, a dim band on a dark theme and a pale wash
 //               on a light one, with the fill's edge in eighths of a cell, as winget draws its progress bar. It is
-//               all written in true colour, the palette's own colours, since a tint is none of the 16. The ┃ is white
-//               or black, whichever reads on the tint, with the tint either side of it (a ░ track left it on a bare
-//               cell, a dark gap each side); on the fill it keeps that colour at 3:1, else takes the other of white
+//               all written in true colour, the palette's own colours, since a tint is none of the 16. The ┃ and
+//               the % are in the palette's bright white (#F2F2F2 on Campbell, softer than pure white) or black,
+//               whichever reads on the tint, the ┃ with the tint either side of it (a ░ track left it on a bare
+//               cell, a dark gap each side); on the fill they keep that ink at 3:1, else take the other of white
 //               and black (black on Campbell yellow, where it was a notch in the track's colour that read as a gap
 //               in the fill). The % starts on the bar's first cell, so a small one crosses the
-//               fill's edge: black on a Campbell green fill, white on its track. Where the % or the ┃ sits on the
-//               fill's edge cell, that cell's background is the track mixed toward the fill by the eighths it
+//               fill's edge: on Campbell white on both sides of it on green and red, black on a yellow fill. Where the
+//               % or the ┃ sits on the fill's edge cell, that cell's background is the track mixed toward the fill by the eighths it
 //               covers, so the edge moves through the % in eighths instead of jumping a whole cell at the half.
 //   ██▓░░┃░░░░  Where the palette is not known (another terminal), no tint can be chosen for the theme: the track is
 //               a ░ in the bar's colour on the terminal's own background, in the theme's 16 colours, the fill drawn to
 //               a quarter of a cell (a half quarter rounds up: 1.25 % is one quarter), the ┃ white on the fill and the
 //               bar's colour on the track, and the % on the fill where it has room, else on the track in the bar's
-//               colour (on the fill, Campbell assumed: black on green and on yellow, white on red). The ⏳ alarm bar
+//               colour (on the fill, Campbell assumed: white on green and on red, black on yellow). The ⏳ alarm bar
 //               is true-colour hot-pink either way and, like every CellMeter cell, not bold.
 //   A line too wide for the terminal steps down before anything is cut: the effort meter to its one
 //   cell, then 📅, ⏳ and 💬 each to its % alone in the bar's colour (📅38%), measuring after each step.
