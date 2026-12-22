@@ -26,19 +26,21 @@ internal static class UsageMeters
     /// <para><b>Background known: a tinted track.</b> The track is a background colour, the bar's colour mixed a third of the way into
     /// the terminal's background (<see cref="TrackTint"/>), and the fill's edge an eighth block on it (CellMeter's background track,
     /// as winget draws its progress bar). Every cell is written in true colour, the palette's own colours, since a tint is none of
-    /// the 16 slots. The ┃ is white or black, whichever reads better on the tint (<see cref="MarkerOnTint"/>), and sits inside the
+    /// the 16 slots. The ┃ and the % share one ink, the palette's bright white (#F2F2F2 on Campbell, softer than pure white) or
+    /// black, whichever reads better on the tint (<see cref="InkOn"/>). The ┃ sits inside the
     /// track; on a ░ track its cell was bare terminal background, a dark gap either side of it (2026-12-19). On a whole cell of the
-    /// fill it keeps that colour where it has 3:1, else it is the other of white and black (<see cref="MarkerOnWholeFill"/>): a
-    /// white ┃ on Campbell yellow (2.6:1) is black (8:1). CellMeter's own fallback there is the track's colour, a notch that read
+    /// fill it keeps that ink where it has 3:1, else it is the other of white and black (<see cref="MarkerOnWholeFill"/>): a
+    /// white ┃ on Campbell yellow (2.3:1) is black (8:1). CellMeter's own fallback there is the track's colour, a notch that read
     /// as a gap in the fill, not as the marker (2026-12-21). The % starts
-    /// on the bar's first cell, CellMeter's place for a label on a background track, so a small one crosses the fill's edge, each
-    /// cell's text 4.5:1 on what lies under it. Where the % or the ┃ sits on the fill's edge cell, that cell's background is the
-    /// track mixed toward the fill by the eighths it covers (Console.Lib 7.1), so the edge moves through the % in eighths and does
+    /// on the bar's first cell, CellMeter's place for a label on a background track, so a small one crosses the fill's edge. It
+    /// keeps the ink on every cell where that has 3:1, as the ┃ does (<see cref="KeepInk"/>), so a 7% on green is white throughout
+    /// and not a black 7 beside a white % (2026-12-23); on yellow, where white has under 3:1, it is black. Where the %
+    /// or the ┃ sits on the fill's edge cell, that cell's background is the track mixed toward the fill by the eighths it covers (Console.Lib 7.1), so the edge moves through the % in eighths and does
     /// not jump a whole cell at the half.</para>
     /// <para><b>Background unknown: a ░ track.</b> No tint can be chosen for a theme that is not known, so the track is a ░ in the
     /// bar's colour on the terminal's own background and the fill's edge a quarter shade (CellMeter's shade track), in the theme's
     /// own slots (Sgr16), which read on a dark and a light theme alike. The ┃ is white on the fill (<see cref="MarkerOnFill"/>) and
-    /// keeps the bar's colour on the track.</para>
+    /// keeps the bar's colour on the track; the % on the fill is white by the same 3:1 rule as above, else black.</para>
     /// Severity codes 32, 33 and 31 are the theme's green, yellow and red. The alarm tier, hot-pink, has no slot of the 16, so it is
     /// #FF0087 in true colour either way. Nothing is bold.</summary>
     internal static string UsageMeter(double usedPct, double? pace, string col, int cells, TerminalPalette palette)
@@ -49,28 +51,35 @@ internal static class UsageMeters
         var mode = alarm ? ColorMode.TrueColor : ColorMode.Sgr16;
         var area = new Rect<int>(0, 0, cells, 1);
         string label = $"{(int)Math.Round(Math.Clamp(usedPct, 0, 100))}%";
-        var labelStyle = new VtStyle(RGBAColor32.Black, default);
 
         if (palette.Background is RGBAColor32 background)
         {
             var shown = palette.Shown(colour, mode);
             var track = TrackTint(background, shown);
-            var marker = MarkerOnTint(track);
-            if (pace is double at && MarkerOnWholeFill(fraction, cells, MarkerCell(at, cells)) && RGBAColor32.ContrastRatio(marker, shown) < MarkerContrast)
+            var white = palette[SgrColor.BrightWhite];
+            var ink = InkOn(track, white);
+            var marker = ink;
+            if (pace is double at && MarkerOnWholeFill(fraction, cells, MarkerCell(at, cells)) && RGBAColor32.ContrastRatio(ink, shown) < InkContrast)
             {
-                marker = MarkerOnTint(shown);   // the other of white and black, which has the more on the fill
+                marker = InkOn(shown, white);   // the other of white and black, which has the more on the fill
             }
             var tinted = new LineViewport(cells, ColorMode.TrueColor, palette);
             CellMeter.Paint(tinted, area, fraction, pace, new VtStyle(shown, default), new VtStyle(default, track),
-                new VtStyle(marker, default), label, labelStyle, CellMeterTrack.Background);
-            return MergeSgrRuns(tinted.ToString());
+                new VtStyle(marker, default), label, new VtStyle(ink, default), CellMeterTrack.Background);
+            string bar = tinted.ToString();
+            for (int eighths = 0; eighths <= 8; eighths++)   // all that can lie under a cell: the track, its mixes toward the fill, the fill
+            {
+                bar = KeepInk(bar, ink, RGBAColor32.Mix(track, shown, eighths / 8f), ColorMode.TrueColor, palette);
+            }
+            return MergeSgrRuns(bar);
         }
 
+        var onFill = alarm ? palette[SgrColor.BrightWhite] : RGBAColor32.White;   // in the 16 colours White is the bright white slot already
         bool markWhite = pace is double p && MarkerOnFill(fraction, cells, MarkerCell(p, cells));
         var viewport = new LineViewport(cells, mode, palette);
         CellMeter.Paint(viewport, area, fraction, pace, new VtStyle(colour, default), new VtStyle(default, colour),
-            markWhite ? new VtStyle(RGBAColor32.White, default) : default, label, labelStyle, CellMeterTrack.Shade);
-        return MergeSgrRuns(viewport.ToString());
+            markWhite ? new VtStyle(onFill, default) : default, label, new VtStyle(RGBAColor32.Black, default), CellMeterTrack.Shade);
+        return MergeSgrRuns(KeepInk(viewport.ToString(), onFill, colour, mode, palette));
     }
 
     /// <summary>How far the track's tint goes from the terminal's background toward the bar's colour. A third reads as the
@@ -82,12 +91,27 @@ internal static class UsageMeters
     /// background is <paramref name="background"/>.</summary>
     internal static RGBAColor32 TrackTint(RGBAColor32 background, RGBAColor32 shown) => RGBAColor32.Mix(background, shown, TrackTintFraction);
 
-    /// <summary>The ┃'s colour on a tinted track: white or black, whichever has the more contrast on <paramref name="track"/>.</summary>
-    internal static RGBAColor32 MarkerOnTint(RGBAColor32 track)
-        => RGBAColor32.ContrastRatio(RGBAColor32.White, track) >= RGBAColor32.ContrastRatio(RGBAColor32.Black, track) ? RGBAColor32.White : RGBAColor32.Black;
+    /// <summary>The ink of the ┃ and the % on <paramref name="ground"/>: <paramref name="white"/> (the palette's bright white) or
+    /// black, whichever has the more contrast on it.</summary>
+    internal static RGBAColor32 InkOn(RGBAColor32 ground, RGBAColor32 white)
+        => RGBAColor32.ContrastRatio(white, ground) >= RGBAColor32.ContrastRatio(RGBAColor32.Black, ground) ? white : RGBAColor32.Black;
 
-    /// <summary>Under this contrast on the fill the ┃ changes colour: CellMeter's own threshold for its marker (private there).</summary>
-    internal const double MarkerContrast = 3.0;
+    /// <summary>Under this contrast on what lies under it the ink changes colour: CellMeter's own threshold for its marker (private
+    /// there), and here the label's too. Campbell's bright white has 3.06:1 on its green, so nothing dimmer would hold there.</summary>
+    internal const double InkContrast = 3.0;
+
+    /// <summary>CellMeter asks 4.5:1 of a label and swaps it to pure black or white under that, which on a green bar made the
+    /// digits on the fill black and the rest, on the track, white. This puts <paramref name="ink"/> back on the cells of
+    /// <paramref name="bar"/> (CellMeter's own line, one escape per cell) that lie on <paramref name="ground"/>, where it has
+    /// <see cref="InkContrast"/> as the terminal shows the two. Done on the line because CellMeter takes no threshold; if it
+    /// grows one, this goes.</summary>
+    internal static string KeepInk(string bar, RGBAColor32 ink, RGBAColor32 ground, ColorMode mode, TerminalPalette palette)
+    {
+        if (RGBAColor32.ContrastRatio(palette.Shown(ink, mode), palette.Shown(ground, mode)) < InkContrast) { return bar; }
+        string kept = new VtStyle(ink, ground).Apply(mode);
+        return bar.Replace(new VtStyle(RGBAColor32.Black, ground).Apply(mode), kept)
+                  .Replace(new VtStyle(RGBAColor32.White, ground).Apply(mode), kept);
+    }
 
     /// <summary>The cell the ┃ for <paramref name="pace"/> (0 to 1) is drawn in: CellMeter's rule, kept inside the bar at 0 and 1.</summary>
     internal static int MarkerCell(double pace, int cells) => (int)Math.Clamp(Math.Floor(pace * cells), 0, cells - 1);
