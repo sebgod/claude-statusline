@@ -46,10 +46,11 @@
          now (Console.Lib#154): on the Background track the edge cell under a label or marker is the track mixed toward the fill by the eighths covered. -->
     <PackageReference Include="SharpAstro.Console" Version="7.1.3901" />
     <Using Include="SharpAstro.Raster" />
-    <!-- ContainedProcess: gh (the PR refresh) and the self-update's trial run are started in a kill-on-close job of their own, so they end with this process however it ends. Pinned exactly.
+    <!-- ContainedProcess: git, gh (the PR refresh) and the self-update's trial run are started in a kill-on-close job of their own, so they end with this process however it ends. Pinned exactly.
          SharpAstro.Node is Node.Lib under the org prefix (SharpAstro/.github#20): 2.0 is Node.Lib 1.6 under the new id, the assembly and
-         the Node.Lib namespaces unchanged. -->
-    <PackageReference Include="SharpAstro.Node" Version="2.0.431" />
+         the Node.Lib namespaces unchanged.
+         2.3.671 is the floor now (Node.Lib#31): a render that Claude Code killed while its git was still being started left that git behind, suspended for ever. -->
+    <PackageReference Include="SharpAstro.Node" Version="2.3.671" />
   </ItemGroup>
 
 </Project>

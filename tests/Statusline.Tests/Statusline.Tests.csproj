@@ -28,7 +28,7 @@
 
   <ItemGroup>
     <PackageReference Include="SharpAstro.Console" Version="7.1.3901" />
-    <PackageReference Include="SharpAstro.Node" Version="2.0.431" />
+    <PackageReference Include="SharpAstro.Node" Version="2.3.671" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
