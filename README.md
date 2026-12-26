@@ -86,5 +86,5 @@ refactor draws the same lines, `pwsh tests/OutputTests.ps1 -ReferenceRef origin/
 every line to be byte-identical between the two. CI runs the script on the published exe, on both architectures.
 
 Written for and used on Windows, x64 and arm64: it reads the terminal's width through `CONOUT$` (with
-[Console.Lib](https://github.com/SharpAstro/Console.Lib)'s `ConsoleSize`, which also draws the usage bars) and runs `gh` (and a downloaded update's trial run) through [Node.Lib](https://github.com/SharpAstro/Node.Lib)'s `ContainedProcess`, in a job that ends with it. Its history up to 2026-12-12 comes from the
+[Console.Lib](https://github.com/SharpAstro/Console.Lib)'s `ConsoleSize`, which also draws the usage bars) and runs `git`, `gh` and a downloaded update's trial run through [Node.Lib](https://github.com/SharpAstro/Node.Lib)'s `ContainedProcess`, in a job that ends with it. Its history up to 2026-12-12 comes from the
 [gist](https://gist.github.com/sebgod/62ad7e9aae0f93d4da19638cac3cf46a) it started in.
